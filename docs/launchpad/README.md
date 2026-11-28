@@ -99,3 +99,19 @@ read only the README section. What it found, and what changed:
 
 Not changed: per-gate counts stay ✓/✗ rather than "3 of 8 done". The CEO's
 memo ruled out anything that reads as a score.
+
+## Round 2 builds
+
+What the CEO picked after the usability test ([ceo-round-2.md](ceo-round-2.md)), all built:
+
+1. **Day 0 with no issues.** A link that opens your first good first issue on
+   GitHub, labelled and prefilled with a "Done when" checklist, your test
+   command and the reviewer. `--draft` and `--pr` add a good-first-issue
+   template.
+2. **Re-runs show progress.** "Since your last check: fixed … · new to do …".
+   Starter files that were drafted but never pushed become "push the N
+   starter files you drafted", with the git commands. After `--pr`, the step
+   is "merge your starter-files pull request".
+3. **Choosing among PRs for the same issue.** `triage` lays them side by side
+   (what it found, CI status, tests, size, age), names which to review first
+   by a stated rule and drafts a thank-you note for the others.
