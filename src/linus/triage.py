@@ -50,7 +50,7 @@ class Finding:
     created_at: str = ""
     adds_tests: bool = False
     code_lines: int = 0
-    ci: str = ""                                  # passed / failed / running / no CI results / ? (only when compared)
+    ci: str = ""                                  # passed / failed / running / no check runs / ? (only for PRs fixing the same issue)
 
 
 def build_diff(files: list[dict]) -> tuple[str, list[FileChange], bool]:
