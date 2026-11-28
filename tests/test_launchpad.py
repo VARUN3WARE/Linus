@@ -540,3 +540,12 @@ def test_more_test_layouts_are_not_no_tests():
                   ["package.json", "cypress/e2e/home.cy.ts"], ["deno.json", "mod_test.ts"]):
         snap = bare(language="TypeScript" if "package.json" in paths or "deno.json" in paths else "Rust", paths=paths)
         assert assess(snap, now=NOW).check("test-command").outcome == UNKNOWN, paths
+
+
+def test_unreleased_work_gets_a_nudge_never_a_failure():
+    snap = healthy(commits_since_release=25)  # healthy(): v0.2.0 released 12 days before NOW
+    report = assess(snap, now=NOW)
+    assert report.check("release").outcome == PASS and "25 commits since" in report.check("release").how
+    assert not any("release would" in n for n in report.notes)  # 12 days: too soon to nudge
+    later = assess(snap, now=NOW.replace(month=12, day=28))
+    assert any("25 commits since v0.2.0" in n for n in later.notes)

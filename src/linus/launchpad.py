@@ -125,6 +125,7 @@ class Snapshot:
     workflows: dict = field(default_factory=dict)    # .github/workflows path -> text
     release: dict | None = None                      # {"tag_name", "published_at"}
     tag: str | None = None
+    commits_since_release: int | None = None         # on the default branch since the last release or tag
     pvr: bool | None = None                          # private vulnerability reporting on?
     defaults_repo: str | None = None                 # OWNER/.github, whose files GitHub uses as defaults
     default_paths: list = field(default_factory=list)
@@ -430,6 +431,11 @@ def gather(gh: GitHub, repo: str, *, now: datetime, max_calls: int | None = None
         if tags:
             snap.tag = tags[0].get("name")
 
+    if base := (snap.release or {}).get("tag_name") or snap.tag:
+        compared = attempt("compare", lambda: gh.get(f"/repos/{repo}/compare/{base}...{snap.default_branch}"))
+        if compared:
+            snap.commits_since_release = int(compared.get("ahead_by") or 0)
+
     if not find(snap.paths, SECURITY_RX):
         pvr = attempt("pvr", lambda: gh.get(f"/repos/{repo}/private-vulnerability-reporting"))
         if pvr is not None:
@@ -627,6 +633,24 @@ def user_install(snap: Snapshot) -> str:
     return "the one command that installs it"
 
 
+def _since(snap: Snapshot) -> str:
+    n = snap.commits_since_release
+    return "" if n is None else f"; {n} commit{'s' if n != 1 else ''} since"
+
+
+RELEASE_NUDGE = (10, 30)  # commits, days: enough unreleased work that users are waiting for it
+
+
+def release_nudge(snap: Snapshot, now: datetime) -> str | None:
+    """A note (never a ✗) when real work is sitting unreleased."""
+    n = snap.commits_since_release
+    when = _time((snap.release or {}).get("published_at"))
+    if n is None or not when or n < RELEASE_NUDGE[0] or (now - when).days < RELEASE_NUDGE[1]:
+        return None
+    return (f"{n} commits since {snap.release['tag_name']} ({(now - when).days} days ago): a release would let "
+            "users get them without installing from the branch.")
+
+
 def _replied(item: dict, replies: list[dict]) -> bool:
     for r in replies:
         if r["author_association"] not in MAINTAINERS or r["author"] == item["author"]:
@@ -819,9 +843,9 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
     elif snap.release:
         when = _time(snap.release.get("published_at"))
         age = f", {ago((now - when).total_seconds() / 3600)}" if when else ""
-        add("release", "run", PASS, f"release {snap.release['tag_name']}{age}")
+        add("release", "run", PASS, f"release {snap.release['tag_name']}{age}{_since(snap)}")
     elif snap.tag:
-        add("release", "run", PASS, f"tag {snap.tag} (no GitHub release)")
+        add("release", "run", PASS, f"tag {snap.tag} (no GitHub release){_since(snap)}")
     else:
         add("release", "run", FAIL, "no releases or tags",
             "`git tag v0.1.0 && git push origin v0.1.0`, then Releases → Draft a new release → "
@@ -1012,6 +1036,8 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
         notes.append("This repo is archived: GitHub shows it as read-only, so nobody can open issues or PRs.")
     if snap.empty:
         notes.append("Nothing has been pushed yet: push a first commit, then check again.")
+    if nudge := release_nudge(snap, now):
+        notes.append(nudge)
     if snap.owner_type == "Organization" and not snap.authenticated and waiting:
         notes.append("Without a token, organisation members whose membership is private look like outside "
                      "contributors, so their replies may not count. A token from a member fixes that.")

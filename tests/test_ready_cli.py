@@ -514,3 +514,13 @@ def test_published_rules_decide_whether_good_first_issues_are_protected(monkeypa
 
     check = next(c for c in data["checks"] if c["id"] == "bounty-on-gfi")
     assert check["outcome"] == "fail"
+
+
+def test_release_nudge_reads_the_compare_endpoint(monkeypatch, tmp_path, fake_github):
+    repo = healthy_repo(fake_github)
+    repo["releases"] = [{"tag_name": "v0.1.0", "published_at": ago(60)}]
+    repo["compare"] = {"ahead_by": 14}
+    env(monkeypatch, tmp_path, fake_github)
+    result = run("acme/widgets")
+    assert "14 commits since v0.1.0 (60 days ago)" in result.flat
+    assert len(fake_github.requests) <= 35

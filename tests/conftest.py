@@ -138,6 +138,8 @@ class FakeGitHub:
                 return httpx.Response(404, json={"message": "Resource not accessible by integration"})
             repo.setdefault("branches", {"main": "sha-main"})[body["ref"].removeprefix("refs/heads/")] = body["sha"]
             return ok({"ref": body["ref"], "object": {"sha": body["sha"]}}, 201)
+        if re.match(r"^/compare/[^/]+$", rest):
+            return ok(repo.get("compare", {"ahead_by": 0}))
         if rest == "/contributors":
             return ok(repo.get("contributors", []))
         if rest in ("/releases", "/tags"):
