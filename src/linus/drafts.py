@@ -43,6 +43,7 @@ Run them before you open a pull request. {ci_line}
 ## Making a change
 
 - For anything bigger than a typo, open an issue first so we can agree on the approach.
+- Comment on the issue before you start, so two people don't fix the same thing. If someone already has, pick another.
 - Keep one change per pull request, and add or update a test for it.
 - Fill in the pull request template, including how you tested.
 
@@ -113,10 +114,19 @@ jobs:
       - run: {test_command}
 """
 
+GOOD_FIRST_ISSUE = """---
+name: Good first issue
+about: A small, well-scoped task for someone new to the project
+labels: good first issue
+---
+
+{gfi_body}"""
+
 TEMPLATES = {
     "CONTRIBUTING.md": CONTRIBUTING,
     ".github/pull_request_template.md": PR_TEMPLATE,
     ".github/ISSUE_TEMPLATE/bug_report.md": BUG_REPORT,
+    ".github/ISSUE_TEMPLATE/good_first_issue.md": GOOD_FIRST_ISSUE,
     "SECURITY.md": SECURITY,
     ".github/workflows/tests.yml": WORKFLOW,
 }
@@ -173,6 +183,7 @@ def render(snap: launchpad.Snapshot, report: launchpad.Report) -> dict[str, str]
         "test_command": cmd.command if cmd else TODO_TEST,
         "promise_text": launchpad.promise_text(report.promise_hours),
         "runtime": {"python": "Python", "node": "Node", "rust": "Rust", "go": "Go"}.get(eco or "", "Runtime"),
+        "gfi_body": launchpad.gfi_body(snap, cmd),
         "ci_line": "CI runs the same command on every pull request." if ci and ci.outcome == launchpad.PASS else "",
         "pvr_line": (f"Report them privately through GitHub: https://github.com/{snap.repo}/security/advisories/new"
                      if snap.pvr else
@@ -187,7 +198,7 @@ def render(snap: launchpad.Snapshot, report: launchpad.Report) -> dict[str, str]
     if not pr_t:
         wanted.append(".github/pull_request_template.md")
     if not issue_t:
-        wanted.append(".github/ISSUE_TEMPLATE/bug_report.md")
+        wanted += [".github/ISSUE_TEMPLATE/bug_report.md", ".github/ISSUE_TEMPLATE/good_first_issue.md"]
     if not launchpad.locate(snap, launchpad.SECURITY_RX)[0]:
         wanted.append("SECURITY.md")
     if (ci and ci.outcome == launchpad.FAIL and eco == "python" and cmd and cmd.tool == "pytest"

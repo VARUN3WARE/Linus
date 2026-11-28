@@ -560,3 +560,36 @@ def test_the_ci_fix_fits_the_ecosystem():
     ts = bare(language="TypeScript", paths=["package.json", "src/a.ts"])
     fix = assess(ts, now=NOW).check("ci").fix
     assert "Node.js" in fix and "tests.yml" not in fix
+
+
+# Round 2: day 0, from zero issues to a first good first issue.
+
+def test_no_issues_yet_gets_a_prefilled_good_first_issue_link():
+    from urllib.parse import parse_qs, urlparse
+    report = assess(healthy(items=[]), now=NOW)
+    check = report.check("good-first-issues")
+    assert check.outcome == FAIL and check.how == "no issues yet"
+    url = urlparse(check.url)
+    assert url.path == "/acme/widgets/issues/new"
+    query = parse_qs(url.query)
+    assert query["labels"] == ["good first issue"]
+    body = query["body"][0]
+    assert launchpad.DONE.search(body) and "`pytest -q`" in body and "@acme" in body and len(body) < 1500
+    step = next(s for s in report.next if s["id"] == "good-first-issues")
+    assert step["url"] == check.url
+
+
+def test_unlabelled_issues_are_named_newest_first():
+    items = [issue(2, created="2026-11-01T00:00:00Z"), issue(7, created="2026-11-20T00:00:00Z"),
+             issue(4, created="2026-11-10T00:00:00Z")]
+    check = assess(healthy(items=items, replies={"2": [], "4": [], "7": []}), now=NOW).check("good-first-issues")
+    assert check.how == "none labelled; newest open issues: #7, #4, #2"
+    assert check.url == "https://github.com/acme/widgets/issues"
+
+
+def test_drafts_include_a_good_first_issue_template():
+    snap = bare(paths=["main.py", "tests/test_main.py"])
+    rendered = drafts.render(snap, assess(snap, now=NOW))
+    template = rendered[".github/ISSUE_TEMPLATE/good_first_issue.md"]
+    assert "labels: good first issue" in template and "## Done when" in template
+    assert "Comment on the issue before you start" in rendered["CONTRIBUTING.md"]

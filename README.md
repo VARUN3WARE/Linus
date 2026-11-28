@@ -109,8 +109,10 @@ Then: reply to @sam on #25 "Fix parse_duration to support seconds" · add a lice
   which counts only when you pass `--verify`; CONTRIBUTING that shows how to run
   the tests, a stated AI policy, issue and PR templates, a private way to
   report security holes, no `[INSERT CONTACT METHOD]` left in policy files,
-  good first issues that say what done means, and no bounty on them unless
-  your rules keep them unpaid; and outside issues and PRs with no reply from
+  good first issues that say what done means (with no issues yet, a link
+  that opens your first one, labelled and prefilled with a "Done when"
+  checklist, for you to write and post), and no bounty on them unless your
+  rules keep them unpaid; and outside issues and PRs with no reply from
   an owner, member or collaborator (a stranger's "+1" doesn't count). Files in your account's `OWNER/.github` repo count, because
   GitHub shows them on every repo.
 - **Nothing written to GitHub unless you pass `--pr`.** GET requests only
@@ -119,7 +121,8 @@ Then: reply to @sam on #25 "Fix parse_duration to support seconds" · add a lice
   `.linus/repos/<repo>/ready.json`, which `linus status` reads, and with
   `--draft`, the files in DIR.
 - **`--draft DIR`** fills short starter files (CONTRIBUTING with your real
-  test and install commands, issue and PR templates, SECURITY, and for a
+  test and install commands, a bug report and a good-first-issue template, a
+  PR template, SECURITY, and for a
   Python repo with no CI, a pytest workflow) from what it read. It never overwrites, refuses a clone of a
   different repo, and never commits: you review them and commit them under
   your name. It doesn't write a LICENSE or code of conduct (use GitHub's

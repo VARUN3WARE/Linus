@@ -15,6 +15,7 @@ wrote.
 | 2 | Judge | Spot-checked the key claims with its own searches, scored each report, resolved contradictions, ranked the levers, wrote the do-not-build list | [judge.md](judge.md) |
 | 3 | Project manager vs AI designer | Two rounds: opening proposals, then concessions, disagreements and revised MVPs | [debate.md](debate.md) |
 | 4 | CEO | The decision (who won which argument and why), what we're not doing, the 30/60/90-day roadmap, and the build spec the code follows | [ceo-decision.md](ceo-decision.md) |
+| 5 | CEO, round 2 | After the build, dogfood, reviews and a usability test: the next three things to build | [ceo-round-2.md](ceo-round-2.md) |
 
 ## What came out of it
 
@@ -58,7 +59,7 @@ now, measured against it:
 | 30 days | Readiness receipt that `linus receipt` re-runs | Not built |
 | 60 days | Read-only triage applying the slop checks as recommendations | Built (`linus triage`) |
 | 60 days | Weekly pulse: first-timers, returning, p50/p90 first reply | Built (`linus pulse`) |
-| 60 days | Good-first-issue scoring and drafted candidates | Not built (model-written text; needs a key to test) |
+| 60 days | Good-first-issue scoring and drafted candidates | Partly: a prefilled new-issue link and a good-first-issue template; no model text (round 2) |
 | 60 days | Release nudge | Built: commits since the last release, a note when work sits unreleased |
 | 60 days | Contributor credits from the ledger | Not built |
 | 90 days | Funding evidence packet | Built as `linus facts`, without a program list (programs change; it names none) |

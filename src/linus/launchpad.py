@@ -156,6 +156,7 @@ class Check:
     model_note: str | None = None
     counted: bool = True     # False when it doesn't apply yet (nothing to check): left out of the gate counts
     draftable: bool = False  # `--draft` / `--pr` writes the file that fixes it
+    url: str = ""            # where to act on it, when there's a page for that
 
 
 @dataclass
@@ -636,6 +637,29 @@ def user_install(snap: Snapshot) -> str:
     return "the one command that installs it"
 
 
+def gfi_body(snap: Snapshot, cmd=None) -> str:
+    """A good-first-issue body for the maintainer to fill in: what a newcomer needs
+    to pick it up, with a "Done when" checklist so the issue says what done means."""
+    owner = snap.repo.split("/")[0]
+    reviewer = f"@{owner}" if snap.owner_type != "Organization" else "TODO(you): who"
+    test = f"`{cmd.command}`" if cmd else "TODO(you): the command that runs the tests"
+    return ("## What needs doing\n\nTODO(you): one or two sentences.\n\n"
+            "## Files involved\n\nTODO(you): for example `src/...`\n\n"
+            "## Done when\n\n- [ ] TODO(you): the behaviour you expect\n- [ ] A test covers it\n\n"
+            f"## How to test\n\n{test}\n\n"
+            f"## Reviewer\n\n{reviewer} will review. Comment here before you start, so two people don't "
+            "work on the same thing.\n")
+
+
+def gfi_link(snap: Snapshot, cmd=None) -> str:
+    """GitHub's new-issue page, prefilled and labelled `good first issue` (GitHub
+    creates that label in every new repo). The maintainer still writes and posts it."""
+    from urllib.parse import quote, urlencode
+
+    query = urlencode({"labels": "good first issue", "body": gfi_body(snap, cmd)}, quote_via=quote)
+    return f"https://github.com/{snap.repo}/issues/new?{query}"
+
+
 def _since(snap: Snapshot) -> str:
     n = snap.commits_since_release
     return "" if n is None else f"; {n} commit{'s' if n != 1 else ''} since"
@@ -976,11 +1000,19 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
         add("good-first-issues", "contribute", UNKNOWN, issues_gap)
     elif not gfis and snap.items_truncated:
         add("good-first-issues", "contribute", UNKNOWN, "none among the newest 100 open issues and PRs read")
+    elif not open_issues:
+        add("good-first-issues", "contribute", FAIL, "no issues yet",
+            "Write 1 to 3 small things you'd like help with. This link opens a new issue already labelled good "
+            "first issue, with Files / Done when / How to test / Reviewer sections to fill in.",
+            "open your first good first issue")
+        checks[-1].url = gfi_link(snap, cmd)
     elif not gfis:
-        add("good-first-issues", "contribute", FAIL, "none open",
-            "Open 1 to 3 small issues for things you'd like help with (or pick existing ones) and label them "
-            "`good first issue`. Say which files are involved, what done looks "
-            "like, how to test it, and who will review.", "label 1 to 3 good first issues")
+        newest = sorted(open_issues, key=lambda i: (i["created_at"], i["number"]), reverse=True)[:3]
+        add("good-first-issues", "contribute", FAIL,
+            "none labelled; newest open issues: " + ", ".join(f"#{i['number']}" for i in newest),
+            "Label 1 to 3 small ones `good first issue`, and add to each the files involved, a `## Done when` "
+            "checklist (`- [ ]`), how to test it, and who will review.", "label 1 to 3 good first issues")
+        checks[-1].url = f"https://github.com/{snap.repo}/issues"
     else:
         vague = [i for i in gfis if not DONE.search(i.get("body") or "")]
         if vague:
@@ -1116,7 +1148,7 @@ def next_steps(checks: list[Check], waiting: list[dict], promise_hours: int = DE
                     "url": "", "fixes": [d.id for d in draftable]})
             continue
         steps.append({"kind": "check", "id": c.id, "title": c.action or c.id, "detail": c.how,
-                      "why": c.why, "tag": c.tag, "fix": c.fix, "url": ""})
+                      "why": c.why, "tag": c.tag, "fix": c.fix, "url": c.url})
     return steps
 
 
