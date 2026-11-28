@@ -568,7 +568,7 @@ def test_no_issues_yet_gets_a_prefilled_good_first_issue_link():
     from urllib.parse import parse_qs, urlparse
     report = assess(healthy(items=[]), now=NOW)
     check = report.check("good-first-issues")
-    assert check.outcome == FAIL and check.how == "no issues yet"
+    assert check.outcome == FAIL and check.how == "no open issues"
     url = urlparse(check.url)
     assert url.path == "/acme/widgets/issues/new"
     query = parse_qs(url.query)
@@ -603,3 +603,12 @@ def test_compare_reports_fixed_and_new():
     assert set(since["fixed"]) == {"description", "license"} and since["new"] == []
     assert launchpad.since_line(since, after).startswith("Since your last check (2026-11-28 10:00 UTC): fixed")
     assert launchpad.compare(None, after) is None
+
+
+
+def test_a_verify_result_counts_and_keeps_the_repo_in_the_bundle():
+    report = assess(bare(), now=NOW)
+    launchpad.apply_verify(report, {"outcome": FAIL, "how": "2 failed"})
+    assert report.gates()["run"]["fail"] == 4  # test-command, ci, release, and now verify
+    step = next(s for s in report.next if s["kind"] == "draft")
+    assert "newbie/thing" in step["fix"] and "OWNER/REPO" not in step["fix"]

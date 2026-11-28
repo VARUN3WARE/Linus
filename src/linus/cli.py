@@ -904,7 +904,7 @@ def _print_ready(rep: launchpad.Report, all_: bool, footer: list[str], since: st
         if check and check.model_note:
             console.print(f"  [dim]{escape(check.model_note)}[/]")
         if first["url"]:
-            console.print(f"  {first['url']}")
+            console.print(f"  {first['url']}", soft_wrap=True)  # a hard-wrapped link can't be clicked or copied
         rest = [escape(s["title"]) for s in rep.next[1:3]]
         if rest:
             console.print()
@@ -1008,11 +1008,23 @@ def ready(
     drafted = (previous or {}).get("drafted")
     starter_pr = (previous or {}).get("starter_pr")
     pushed_before = bool(drafted)
-    if written:
-        drafted = {"dir": str(draft.resolve()), "files": written, "at": today}
+    if written or skipped:  # skipped files are already in DIR, still to be pushed
+        drafted = {"dir": str(draft.resolve()), "files": written + skipped, "at": today}
     if opened and opened.get("url"):
-        starter_pr = {"url": opened["url"], "at": today}
-    if not any(c.draftable and c.outcome == launchpad.FAIL for c in rep.checks):
+        same = starter_pr and starter_pr.get("url") == opened["url"]
+        starter_pr = {"url": opened["url"], "number": opened.get("number"),
+                      "at": starter_pr["at"] if same else today}
+    elif starter_pr and not pr:
+        # A starter-files PR closed without merging mustn't stay the next step forever.
+        try:
+            number = starter_pr.get("number") or int(str(starter_pr.get("url", "")).rstrip("/").rsplit("/", 1)[-1])
+            if (gh.get(f"/repos/{snap.repo}/pulls/{number}") or {}).get("state") != "open":
+                starter_pr = None
+        except (GitHubError, ValueError):
+            pass  # can't tell: keep it
+    # Forget them only once GitHub has the files (✓), not when Linus couldn't look (?).
+    starter_ids = ("contributing", "templates", "security", "ai-policy")
+    if all(c.outcome == launchpad.PASS for c in rep.checks if c.id in starter_ids):
         drafted = starter_pr = None
     if drafted or starter_pr:
         rep.next = launchpad.next_steps(rep.checks, rep.waiting, rep.promise_hours, snap.repo, drafted, starter_pr)
@@ -1172,7 +1184,7 @@ def triage_cmd(
         for p in group["prs"]:
             opened = launchpad._time(p["created_at"])
             ci = p["ci"] or "?"
-            facts_ = [p["level"], ci if ci == "no CI results" else f"CI {ci}",
+            facts_ = [p["level"], ci if ci == "no check runs" else f"CI {ci}",
                       "adds tests" if p["adds_tests"] else "no test changes",
                       f"{p['code_lines']} code lines"]
             if opened:
@@ -1181,6 +1193,9 @@ def triage_cmd(
                 facts_.append("first PR here")
             console.print(f"  #{p['number']} @{escape(p['author'])}  " + " · ".join(facts_))
         first = group["review_first"]
+        if first is None:
+            console.print("  None of them was checked (call limit): run triage again later.")
+            continue
         console.print(f"  Review first: #{first} (order: {triage.CHOICE_RULE})")
         gfi = f"https://github.com/{result['repo']}/labels/good%20first%20issue"
         console.print(f'  To the others, once you merge one (change #{first} if you merge another): "Thanks for '

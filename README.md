@@ -173,8 +173,8 @@ deterministic diff checks as the close:
 
 Each PR also gets neutral notes: first PR here, linked issues, other open PRs
 fixing the same issue, tests added. When several PRs fix the same issue,
-triage lays them side by side (what it found, CI status, tests added, size,
-age, first PR or not), names which to review first by a stated rule (nothing
+triage lays them side by side (what it found, CI status from check runs, tests added,
+size, age, first PR or not), names which to review first by a stated rule (nothing
 found, CI passed, adds tests, then oldest) and gives a thank-you note for the
 others. It doesn't pick a winner. CI status costs one more GET per competing
 PR, inside the same call limit. With `JEV_API_KEY` set it adds readings,

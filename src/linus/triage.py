@@ -32,6 +32,7 @@ LARGE = 500  # changed lines of code from a first-timer that deserve a note
 
 # Recommendation levels, most urgent first. Plain words, no grades.
 SKIP, LOOK, REVIEW = "probably not worth your time", "look closely", "nothing found"
+NOT_CHECKED = "not checked (call limit)"
 
 
 @dataclass
@@ -176,17 +177,25 @@ def group_signals(findings: list[Finding], outside: list[dict]) -> None:
 
 
 CI_BAD = {"failure", "timed_out", "cancelled", "action_required", "startup_failure"}
+CI_GOOD = {"success"}
 
 
 def ci_state(data: dict) -> str:
-    """passed / failed / running / no CI results, from a commit's check runs."""
+    """passed / failed / running / no check runs / ?, from a commit's check runs (the
+    older commit-status API isn't read). Only a success that covers every run passes."""
     runs = data.get("check_runs") or []
+    if (data.get("total_count") or 0) > len(runs):
+        return "?"  # more runs than one page: a failure could be on the next
     if not runs:
-        return "no CI results"
-    if any(r.get("status") != "completed" for r in runs):
-        return "running"
+        return "no check runs"
     if any(r.get("conclusion") in CI_BAD for r in runs):
         return "failed"
+    if any(r.get("status") != "completed" for r in runs):
+        return "running"
+    if any(r.get("conclusion") == "stale" for r in runs):
+        return "?"
+    if not any(r.get("conclusion") in CI_GOOD for r in runs):
+        return "no check runs"  # everything skipped or neutral: nothing actually ran
     return "passed"
 
 
@@ -195,8 +204,8 @@ CHOICE_RULE = "nothing found, CI passed, adds tests, then oldest"
 
 def choose(findings: list[Finding]) -> list[Finding]:
     """PRs for one issue in review order, by a stated rule, not a verdict."""
-    level = {REVIEW: 0, LOOK: 1, SKIP: 2}
-    ci = {"passed": 0, "no CI results": 1, "running": 2, "?": 3, "": 3, "failed": 4}
+    level = {REVIEW: 0, LOOK: 1, SKIP: 2, NOT_CHECKED: 3}
+    ci = {"passed": 0, "no check runs": 1, "running": 2, "?": 3, "": 3, "failed": 4}
     return sorted(findings, key=lambda f: (level[f.level], ci.get(f.ci, 3), not f.adds_tests, f.created_at, f.number))
 
 
@@ -241,14 +250,20 @@ def run(gh: GitHub, repo: str, *, jev=None, max_calls: int | None = None) -> dic
     order = {SKIP: 0, LOOK: 1, REVIEW: 2}
     findings.sort(key=lambda f: (order[f.level], f.number))
     shared: dict[int, list[Finding]] = {}
-    for f in findings:
-        for issue in linked_issues(next((f"{p.get('title', '')}\n{p.get('body') or ''}" for p in outside
-                                         if p["number"] == f.number), ""))[:3]:
+    by_number = {f.number: f for f in findings}
+    for p in outside:
+        f = by_number.get(p["number"]) or Finding(
+            number=p["number"], title=p.get("title", ""), author=(p.get("user") or {}).get("login", ""),
+            url=p.get("html_url", ""), first_timer=p.get("author_association") in FIRST_TIMERS, level=NOT_CHECKED,
+            created_at=p.get("created_at", ""), ci="?")
+        for issue in linked_issues(f"{p.get('title', '')}\n{p.get('body') or ''}")[:3]:
             shared.setdefault(issue, []).append(f)
     groups = {issue: fs for issue, fs in sorted(shared.items()) if len(fs) > 1}
     # CI results only for PRs competing for the same issue, inside the same call ceiling.
     heads = {p["number"]: (p.get("head") or {}).get("sha", "") for p in outside}
     for f in {f.number: f for fs in groups.values() for f in fs}.values():
+        if f.level == NOT_CHECKED:
+            continue
         if gh.calls - start >= budget or not heads.get(f.number):
             f.ci = "?"
             continue
@@ -257,7 +272,7 @@ def run(gh: GitHub, repo: str, *, jev=None, max_calls: int | None = None) -> dic
         except GitHubError:
             f.ci = "?"
     same_issue = {str(issue): [x.number for x in choose(fs)] for issue, fs in groups.items()}
-    choosing = {str(issue): {"review_first": choose(fs)[0].number,
+    choosing = {str(issue): {"review_first": next((x.number for x in choose(fs) if x.level != NOT_CHECKED), None),
                              "prs": [{"number": x.number, "author": x.author, "level": x.level, "ci": x.ci,
                                       "adds_tests": x.adds_tests, "code_lines": x.code_lines,
                                       "created_at": x.created_at, "first_timer": x.first_timer}

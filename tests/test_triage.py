@@ -145,7 +145,7 @@ def test_same_issue_prs_side_by_side_in_a_stated_order(fake_github):
     assert [p["number"] for p in group["prs"]] == [a["number"], b["number"], c["number"]]
     assert group["review_first"] == a["number"]
     cis = {p["number"]: p["ci"] for p in group["prs"]}
-    assert cis == {a["number"]: "passed", b["number"]: "failed", c["number"]: "no CI results"}
+    assert cis == {a["number"]: "passed", b["number"]: "failed", c["number"]: "no check runs"}
     assert "4" not in result["choosing"]  # one PR for #4: nothing to choose
     assert {r.method for r in fake_github.requests} == {"GET"}
 
@@ -154,6 +154,9 @@ def test_no_budget_left_means_ci_unknown_and_no_extra_calls(fake_github):
     _same_issue_repo(fake_github)
     result = triage.run(fake_github.client(), "acme/widgets", max_calls=6)  # repo + list + 4 files
     assert {p["ci"] for p in result["choosing"]["12"]["prs"]} == {"?"}
+    few = triage.run(fake_github.client(), "acme/widgets", max_calls=3)    # only one PR's files read
+    group = few["choosing"]["12"]
+    assert len(group["prs"]) == 3 and sum(p["level"] == triage.NOT_CHECKED for p in group["prs"]) == 2
     assert not any("check-runs" in r.url.path for r in fake_github.requests)
 
 
@@ -166,3 +169,13 @@ def test_choice_cli_output(monkeypatch, tmp_path, fake_github):
     assert "#12 has 3 open PRs. Linus doesn't pick" in out
     assert f"Review first: #{a['number']} (order: nothing found, CI passed, adds tests, then oldest)" in out
     assert f"We merged #{a['number']} for it" in out
+
+
+
+def test_ci_state_only_passes_real_success():
+    run = lambda **kw: {"status": "completed", **kw}  # noqa: E731
+    assert triage.ci_state({"check_runs": [run(conclusion="skipped"), run(conclusion="neutral")]}) == "no check runs"
+    assert triage.ci_state({"check_runs": [run(conclusion="success"), run(conclusion="stale")]}) == "?"
+    assert triage.ci_state({"total_count": 150, "check_runs": [run(conclusion="success")] * 100}) == "?"
+    assert triage.ci_state({"check_runs": [run(conclusion="success"), {"status": "in_progress"}]}) == "running"
+    assert triage.ci_state({"check_runs": [{"status": "in_progress"}, run(conclusion="failure")]}) == "failed"

@@ -151,6 +151,9 @@ class FakeGitHub:
             if status != 200:
                 return httpx.Response(status, json={"message": "Must have admin rights to Repository."})
             return ok({"enabled": repo.get("pvr", False)})
+        if m := re.match(r"^/pulls/(\d+)$", rest):
+            item = next((i for i in repo["issues"] if i["number"] == int(m.group(1)) and "pull_request" in i), None)
+            return ok(item) if item else httpx.Response(404, json={"message": "Not Found"})
         if m := re.match(r"^/pulls/(\d+)/files$", rest):
             return ok(repo.get("pr_files", {}).get(int(m.group(1)), []))
         if m := re.match(r"^/pulls/(\d+)/reviews$", rest):

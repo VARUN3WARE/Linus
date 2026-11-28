@@ -589,3 +589,28 @@ def test_no_change_since_last_check(monkeypatch, tmp_path, fake_github):
     env(monkeypatch, tmp_path, fake_github)
     run("acme/widgets")
     assert "No change since your last check" in run("acme/widgets").flat
+
+
+
+def test_a_closed_starter_pr_stops_being_the_next_step(monkeypatch, tmp_path, fake_github):
+    repo = fresh_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+    run("acme/widgets", "--pr")
+    pr = next(i for i in repo["issues"] if "pull_request" in i)
+    pr["state"] = "closed"  # closed without merging
+    data = json.loads(run("acme/widgets", "--json").output)
+    step = next(s for s in data["next"] if s["kind"] == "draft")
+    assert step["title"].startswith("write the starter files")
+
+
+def test_a_run_that_cant_read_the_files_keeps_the_drafted_state(monkeypatch, tmp_path, fake_github):
+    fresh_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+    run("acme/widgets", "--draft", str(tmp_path / "clone"))
+    fake_github.fail = re.compile(r"/git/trees/")
+    run("acme/widgets")
+    saved = json.loads((tmp_path / "state" / "repos" / "acme__widgets" / "ready.json").read_text())
+    assert "drafted" in saved
+    fake_github.fail = None
+    again = json.loads(run("acme/widgets", "--json").output)
+    assert next(s for s in again["next"] if s["kind"] == "draft")["title"].startswith("push the")

@@ -1001,7 +1001,7 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
     elif not gfis and snap.items_truncated:
         add("good-first-issues", "contribute", UNKNOWN, "none among the newest 100 open issues and PRs read")
     elif not open_issues:
-        add("good-first-issues", "contribute", FAIL, "no issues yet",
+        add("good-first-issues", "contribute", FAIL, "no open issues",
             "Write 1 to 3 small things you'd like help with. This link opens a new issue already labelled good "
             "first issue, with Files / Done when / How to test / Reviewer sections to fill in.",
             "open your first good first issue")
@@ -1099,8 +1099,9 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
     silent = [i for i in snap.items if _outside(i) and not i["comments"] and (_time(i["created_at"]) or now) < cutoff]
     if silent:
         listed = ", ".join(f"#{i['number']}" for i in sorted(silent, key=lambda i: i["created_at"])[:5])
+        reviews = " (PR reviews weren't checked)" if any(i["is_pr"] for i in silent) else ""
         notes.append(f"{len(silent)} open issue{'s' if len(silent) != 1 else ''}/PR{'s' if len(silent) != 1 else ''}"
-                     f" from others, older than {WINDOW_DAYS} days, never got a comment: {listed}")
+                     f" from others, older than {WINDOW_DAYS} days, have no comments{reviews}: {listed}")
     report = Report(repo=snap.repo, default_branch=snap.default_branch,
                     checked_at=checked_at or now.isoformat(timespec="seconds"), promise_hours=promise_hours,
                     promise_is_default=promise_is_default, checks=checks, waiting=waiting, unchecked=unchecked,
@@ -1136,7 +1137,8 @@ def next_steps(checks: list[Check], waiting: list[dict], promise_hours: int = DE
         if not c:
             continue
         if bundle and c.draftable:
-            if c is draftable[0] and starter_pr:
+            prefer_pr = starter_pr and not (drafted and str(drafted.get("at", "")) > str(starter_pr.get("at", "")))
+            if c is draftable[0] and prefer_pr:
                 steps.append({"kind": "draft", "id": "draft", "title": "merge your starter-files pull request",
                               "detail": f"opened {str(starter_pr.get('at', ''))[:10]}; "
                                         + "; ".join(d.how for d in draftable),
@@ -1156,7 +1158,7 @@ def next_steps(checks: list[Check], waiting: list[dict], promise_hours: int = DE
             elif c is draftable[0]:
                 steps.append({
                     "kind": "draft", "id": "draft",
-                    "title": f"write {len(draftable)} starter files with --draft (fixes {len(draftable)} ✗)",
+                    "title": f"write the starter files with --draft (fixes {len(draftable)} ✗)",
                     "detail": "; ".join(d.how for d in draftable),
                     "why": "One run drafts CONTRIBUTING, templates and SECURITY from your repo's own commands; "
                            "you review and commit them.", "tag": "convention",
@@ -1181,13 +1183,14 @@ NAMES = {"description": "repo description", "topics": "topics", "readme": "READM
 
 
 def compare(previous: dict | None, report: Report) -> dict | None:
-    """What changed since the last saved check: fixed (✗ to ✓) and new to do (✓ or ? to ✗).
+    """What changed since the last saved check: fixed (✗ to ✓) and new to do (✓ to ✗; after a ?,
+    Linus doesn't know what it was).
     None on a first check."""
     if not previous:
         return None
     old = {c["id"]: c["outcome"] for c in (previous.get("report") or {}).get("checks", [])}
     fixed = [c.id for c in report.checks if old.get(c.id) == FAIL and c.outcome == PASS]
-    new = [c.id for c in report.checks if c.id in old and old[c.id] != FAIL and c.outcome == FAIL]
+    new = [c.id for c in report.checks if old.get(c.id) == PASS and c.outcome == FAIL]
     return {"checked_at": previous.get("checked_at"), "fixed": fixed, "new": new}
 
 
@@ -1378,7 +1381,8 @@ def apply_verify(report: Report, result: dict) -> None:
     report.verify = result
     check = report.check("verify")
     check.outcome, check.how = result["outcome"], result["how"]
+    check.counted = True  # --verify ran, so it counts like any other check
     if check.outcome == FAIL:
         check.fix = "Fix the failing tests on your default branch; a newcomer's first run should pass."
         check.action = "make the tests pass on a clean checkout"
-    report.next = next_steps(report.checks, report.waiting, report.promise_hours)
+    report.next = next_steps(report.checks, report.waiting, report.promise_hours, report.repo)
