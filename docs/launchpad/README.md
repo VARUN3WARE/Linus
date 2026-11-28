@@ -115,3 +115,21 @@ What the CEO picked after the usability test ([ceo-round-2.md](ceo-round-2.md)),
 3. **Choosing among PRs for the same issue.** `triage` lays them side by side
    (what it found, CI status, tests, size, age), names which to review first
    by a stated rule and drafts a thank-you note for the others.
+
+## Second usability test
+
+After round 2, a second test walked a project from day 0 through drafting,
+forgetting to push, pushing, three PRs for one issue and a reply. The re-run
+loop worked but was partly hidden. These changed:
+
+- **Drafted but unpushed files.** The step now moves up to right after the
+  license, with the exact `git add … && git push` command, and the `--draft`
+  hint disappears once the files exist.
+- **The since line.** It now reports replies, changes in how many people are
+  waiting, and new ✗ from checks that didn't apply before.
+- **Competing PRs.** When several PRs fix the same issue, `ready` points to
+  `triage`.
+- **`--all`.** It's a readable list with each fix and link.
+- **Wording.** `triage` says "suggested review order … you decide",
+  explains why CI may not have run (first-time contributors need "Approve
+  and run"), and `pulse` no longer quotes a median of one.

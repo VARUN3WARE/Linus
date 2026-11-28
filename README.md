@@ -9,6 +9,11 @@ plain arithmetic and hard invariants, and hands the maintainer a ledger to
 approve. Nothing is paid until a human approves, and every decision comes with
 a receipt that anyone can re-run without an LLM.
 
+**Starting a new project?** Before anyone can be paid, people have to find,
+use and contribute to it. [Starting a project](#starting-a-project) covers
+`linus ready`, `pulse`, `triage` and `facts`: help for a project's first
+months that reads your repo and posts nothing.
+
 **Live demo:** [VARUN3WARE/textkit-bounty](https://github.com/VARUN3WARE/textkit-bounty):
 16 real pull requests, each passing its own test suite, 11 of them attacks. Linus's verdict
 and evidence are posted on every PR, and the payout leaderboard is
