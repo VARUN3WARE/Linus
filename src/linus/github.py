@@ -108,7 +108,8 @@ class GitHub:
         raise AssertionError("unreachable")
 
     def get(self, path: str, **params: Any) -> Any:
-        return self.request("GET", path, params=params or None).json()
+        resp = self.request("GET", path, params=params or None)
+        return resp.json() if resp.content else None  # 204: e.g. an empty repo's contributors
 
     def post(self, path: str, body: dict) -> Any:
         return self.request("POST", path, json=body).json()

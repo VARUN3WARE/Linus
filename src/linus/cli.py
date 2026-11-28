@@ -1102,7 +1102,8 @@ def triage_cmd(
     if as_json:
         typer.echo(json.dumps(result, indent=2))
         return
-    console.print(f"[bold]{escape(result['repo'])}[/] · {result['open_outside']} open PRs from outside"
+    least = "at least " if result["truncated"] else ""
+    console.print(f"[bold]{escape(result['repo'])}[/] · {least}{result['open_outside']} open PRs from outside"
                   + (f" ({result['maintainer_prs']} from your team or bots not shown)" if result["maintainer_prs"]
                      else ""))
     styles = {triage.SKIP: "red", triage.LOOK: "yellow", triage.REVIEW: "green"}

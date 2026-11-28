@@ -132,8 +132,8 @@ class DraftError(Exception):
 def install_command(files: dict[str, str], paths: list[str], eco: str | None = "python") -> str:
     """How a contributor installs the project for development, from its own files."""
     if eco == "node":
-        return ("npm ci" if "package-lock.json" in paths else "pnpm install" if "pnpm-lock.yaml" in paths
-                else "yarn install" if "yarn.lock" in paths else "npm install")
+        runner = testcmd.node_runner(paths)
+        return "npm ci" if runner == "npm" and "package-lock.json" in paths else f"{runner} install"
     if eco == "rust":
         return "cargo build"
     if eco == "go":
@@ -164,8 +164,8 @@ def render(snap: launchpad.Snapshot, report: launchpad.Report) -> dict[str, str]
     if "tree" in snap.unknown:
         return {}  # without the file list Linus can't tell what's missing
     name = snap.repo.split("/")[-1]
-    cmd = testcmd.detect(snap.paths, snap.files, snap.workflows)
     eco = launchpad.ecosystem(snap)
+    cmd = testcmd.detect(snap.paths, snap.files, snap.workflows, eco)
     install = install_command(snap.files, snap.paths, eco)
     ci = report.check("ci")
     fields = {
@@ -190,7 +190,8 @@ def render(snap: launchpad.Snapshot, report: launchpad.Report) -> dict[str, str]
         wanted.append(".github/ISSUE_TEMPLATE/bug_report.md")
     if not launchpad.locate(snap, launchpad.SECURITY_RX)[0]:
         wanted.append("SECURITY.md")
-    if ci and ci.outcome == launchpad.FAIL and cmd and cmd.tool == "pytest" and not install.startswith("TODO"):
+    if (ci and ci.outcome == launchpad.FAIL and eco == "python" and cmd and cmd.tool == "pytest"
+            and not install.startswith("TODO")):
         wanted.append(".github/workflows/tests.yml")
     rendered = {}
     for path in wanted:

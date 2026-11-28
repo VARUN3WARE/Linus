@@ -91,3 +91,30 @@ def test_many_prs_from_one_author_and_shared_issues_are_noted():
     triage.group_signals(findings, prs)
     assert findings[0].level == triage.LOOK and "3 open PRs from @sprayer" in findings[0].reasons[0]
     assert findings[3].level == triage.REVIEW and "3 other open PRs also link #1" in findings[3].notes
+
+
+# Regressions from the third review: other ecosystems, big PRs, null patches.
+
+def test_js_and_go_prs_get_the_same_scrutiny():
+    files = [{"filename": "src/a.test.ts", "status": "removed", "additions": 0, "deletions": 30, "changes": 30,
+              "patch": "@@ -1,30 +0,0 @@\n-test('x', () => {})\n"},
+             f("package.json", "@@ -1 +1 @@\n-1\n+2\n"), f("go.sum", "@@ -1 +1 @@\n-a\n+b\n")]
+    finding = triage.assess(pr(), files)
+    assert finding.level == triage.LOOK
+    assert any("deletes test files: src/a.test.ts" in r for r in finding.reasons)
+    assert any("package.json" in r and "go.sum" in r for r in finding.reasons)
+
+
+def test_a_null_patch_is_partial_and_big_first_prs_count_all_code():
+    finding = triage.assess(pr(), [{"filename": "a.bin", "status": "modified", "additions": 1, "deletions": 1,
+                                    "changes": 2, "patch": None}])
+    assert finding.partial and "None" not in "".join(finding.reasons)
+    big = triage.assess(pr(), [f("src/app.ts", "@@ -1 +1 @@\n+x\n", additions=600)])
+    assert any("600 lines of code" in r for r in big.reasons)
+
+
+def test_regular_contributors_stacking_prs_are_not_flagged():
+    prs = [pr(number=n, author="regular", association="CONTRIBUTOR", body="") for n in (1, 2, 3)]
+    findings = [triage.assess(p, HONEST) for p in prs]
+    triage.group_signals(findings, prs)
+    assert all(x.level == triage.REVIEW for x in findings)

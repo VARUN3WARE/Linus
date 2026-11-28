@@ -403,7 +403,8 @@ def gather(gh: GitHub, repo: str, *, now: datetime, max_calls: int | None = None
 
     wanted = [(repo, find(snap.paths, "pyproject.toml"), "pyproject.toml"),
               (repo, find(snap.paths, "package.json"), "package.json"),
-              (repo, find(snap.paths, r"\.github/bounty\.yml"), ".github/bounty.yml")]
+              (repo, find(snap.paths, r"\.github/bounty\.yml"), ".github/bounty.yml"),
+              (repo, find(snap.paths, "Cargo.toml"), "Cargo.toml"), (repo, find(snap.paths, "go.mod"), "go.mod")]
     for rx in (CONTRIBUTING_RX, COC_RX, SECURITY_RX):
         key, _, _ = locate(snap, rx)
         if key:
@@ -586,23 +587,35 @@ NO_TESTS_FIX = {
     "rust": "Add `#[test]` functions or a tests/ folder; `cargo test` runs them.",
     "go": "Add `_test.go` files next to your code; `go test ./...` runs them.",
 }
-TEST_FILES = re.compile(r"(^|/)(tests?\.py|test_[^/]*\.py|[^/]*_test\.py|[^/]*_test\.go|[^/]*\.(test|spec)\.[jt]sx?)$"
-                        r"|(^|/)(tests?|__tests__|spec)/")
+TEST_FILES = re.compile(r"(^|/)(tests?\.py|test_[^/]*\.py|[^/]*_test\.py|[^/]*_test\.go|[^/]*_test\.[cm]?[jt]sx?"
+                        r"|[^/]*[._](test|spec|cy|e2e)\.[cm]?[jt]sx?)$"
+                        r"|(^|/)(tests?|__tests__|spec|e2e|cypress)/")
 
 
 def user_install(snap: Snapshot) -> str:
     """How a user installs the project (not a contributor's dev install)."""
     eco = ecosystem(snap)
+    clone = f"git clone https://github.com/{snap.repo}.git"
     if eco == "node":
         try:
-            name = json.loads(snap.files.get("package.json", "{}")).get("name")
-        except (ValueError, AttributeError):
-            name = None
-        return f"npm install {name}" if name else f"npm install github:{snap.repo}"
+            package = json.loads(snap.files.get("package.json", "{}"))
+        except ValueError:
+            package = {}
+        if not isinstance(package, dict) or package.get("private") or not package.get("name"):
+            return clone  # an app, not a published package: an npm name would be someone else's
+        return f"npm install {package['name']}"
     if eco == "rust":
-        return f"cargo add {snap.repo.split('/')[-1]}"
+        try:
+            crate = (tomllib.loads(snap.files.get("Cargo.toml", "")).get("package") or {}).get("name")
+        except tomllib.TOMLDecodeError:
+            crate = None
+        if not crate:
+            return clone
+        binary = "src/main.rs" in snap.paths and "src/lib.rs" not in snap.paths
+        return f"cargo install {crate}" if binary else f"cargo add {crate}"
     if eco == "go":
-        return f"go get github.com/{snap.repo}"
+        module = re.search(r"(?m)^module\s+(\S+)", snap.files.get("go.mod", ""))
+        return f"go get {module.group(1)}" if module else clone
     try:
         name = (tomllib.loads(snap.files.get("pyproject.toml", "")).get("project") or {}).get("name")
     except tomllib.TOMLDecodeError:
@@ -762,7 +775,7 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
         add("license", "use", UNKNOWN, f"{spdx} isn't in Linus's OSI list; check https://opensource.org/licenses")
 
     # Gate 3: can run it
-    cmd = None if tree_gap else testcmd.detect(snap.paths, snap.files, snap.workflows)
+    cmd = None if tree_gap else testcmd.detect(snap.paths, snap.files, snap.workflows, ecosystem(snap))
     eco = ecosystem(snap)
     unread = [k for k in snap.unknown if k in ("file:pyproject.toml", "file:package.json")
               or k.startswith("file:.github/workflows/")]
@@ -778,13 +791,16 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
     elif test_files:
         add("test-command", "run", UNKNOWN, f"tests found ({test_files[0]}) but no command Linus recognises; "
             "say in the README or CONTRIBUTING how to run them")
+    elif any(p.endswith("Cargo.toml") for p in snap.paths):
+        add("test-command", "run", UNKNOWN, "Rust crates can keep their tests inline, where the file list can't "
+            "show them; say in the README or CONTRIBUTING how to run them")
     else:
         add("test-command", "run", FAIL, "no tests found", NO_TESTS_FIX[eco], "add tests and a test command")
 
     all_workflows = [p for p in snap.paths if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", p)]
     ci_fix = "Review the tests.yml from `--draft DIR`, or use GitHub's Actions → Python application starter."
     unread = [p for p in all_workflows if p not in snap.workflows]
-    ci = testcmd.detect([], {}, snap.workflows) if snap.workflows else None
+    ci = testcmd.detect([], {}, snap.workflows, ecosystem(snap)) if snap.workflows else None
     if tree_gap:
         add("ci", "run", UNKNOWN, tree_gap)
     elif ci:
@@ -1157,7 +1173,7 @@ def run_verify(snap: Snapshot, state_dir: Path, token: str = "") -> dict:
     from linus import repos, sandbox
     from linus.source import git_auth_env
 
-    cmd = testcmd.detect(snap.paths, snap.files, snap.workflows)
+    cmd = testcmd.detect(snap.paths, snap.files, snap.workflows, ecosystem(snap))
     if not cmd or cmd.tool != "pytest":
         return {"outcome": UNKNOWN, "how": "Linus runs pytest suites only"}
     image = sandbox.use_repo_image(snap.repo)

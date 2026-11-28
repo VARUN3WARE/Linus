@@ -142,13 +142,39 @@ def test_manifests_from_other_ecosystems():
     placeholder = '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}'
     assert detect(["package.json"], {"package.json": placeholder}, {}) is None
     assert detect(["Cargo.toml", "src/lib.rs"], {}, {}).command == "cargo test"
-    assert detect(["go.mod", "main.go"], {}, {}).command == "go test ./..."
+    assert detect(["go.mod", "main.go", "main_test.go"], {}, {}).command == "go test ./..."
+    assert detect(["go.mod", "main.go"], {}, {}) is None  # a module with no _test.go files has no tests
 
 
 def test_ecosystem():
     from linus.testcmd import ecosystem
     assert ecosystem(["package.json", "docs/conf.py"]) == "node"
-    assert ecosystem(["pyproject.toml", "package.json"], "TypeScript") == "node"
+    assert ecosystem(["pyproject.toml", "package.json"], "TypeScript") == "python"  # Django + React
+    assert ecosystem(["Cargo.toml", "pyproject.toml"], "Rust") == "python"           # a maturin extension
+    assert ecosystem(["package.json", "Pipfile"], "JavaScript") == "python"
     assert ecosystem(["pyproject.toml", "package.json"]) == "python"
     assert ecosystem(["Cargo.toml"]) == "rust" and ecosystem(["go.mod"]) == "go"
     assert ecosystem(["index.html"]) is None
+
+
+
+@pytest.mark.parametrize("line", [
+    "yarn add -D jest", "pnpm add -D vitest", "bun add -d jest", "pnpm --filter jest-preset build",
+    "npx jest-codemods", "cargo test --no-run", "go test -c ./pkg", 'printf "go test"',
+    "then echo go test; fi", "make build # npm test",
+])
+def test_lines_that_dont_run_tests(line):
+    wf = {".github/workflows/ci.yml": f"jobs:\n  t:\n    steps:\n      - run: '{line}'\n"}
+    assert detect(["src/index.ts"], {}, wf) is None, line
+
+
+def test_a_python_repos_own_ci_job_wins_over_its_frontend():
+    wf = {".github/workflows/ci.yml": "jobs:\n  frontend:\n    steps:\n      - run: npm test\n"
+                                      "  backend:\n    steps:\n      - run: pytest -q\n"}
+    assert detect(["pyproject.toml"], {}, wf, ecosystem="python").command == "pytest -q"
+    assert detect(["pyproject.toml"], {}, wf).command == "npm test"  # no ecosystem given: first line
+
+
+def test_test_colon_scripts_count():
+    pkg = '{"scripts": {"test:unit": "vitest run", "build": "tsc"}}'
+    assert detect(["package.json", "yarn.lock"], {"package.json": pkg}, {}).command == "yarn run test:unit"

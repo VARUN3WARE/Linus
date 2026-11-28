@@ -36,7 +36,7 @@ def test_facts_sheet(fake_github):
     sheet = facts.markdown(data, NOW)
     assert "As of 2026-11-29" in sheet and "Started: 2026-06-02 (6 months ago)" in sheet
     assert "License: MIT (OSI-approved)" in sheet and "blob/HEAD/LICENSE" not in sheet  # no LICENSE file here
-    assert "Releases: 2, from 2026-08-31 to 2026-11-19; latest v0.2.0" in sheet
+    assert "Releases: 2, the first on 2026-08-31; latest v0.2.0 on 2026-11-19" in sheet
     assert "Contributors with commits: 2" in sheet
     assert "merged in the last 12 months: 1 from 1 person" in sheet
     assert "organisation-owned" in sheet  # personal account: the fiscal-host note
@@ -62,3 +62,38 @@ def test_facts_cli_writes_the_file(monkeypatch, tmp_path, fake_github):
 
     assert result.exit_code == 0, result.output
     assert (tmp_path / "facts.md").read_text().startswith("# widgets: project facts")
+
+
+
+def test_facts_numbers_match_what_github_shows(fake_github):
+    repo = _repo(fake_github)
+    repo["releases"] = [{"tag_name": "v1.0.0-rc1", "published_at": at(2), "prerelease": True},
+                        {"tag_name": "v0.9.0", "published_at": at(20)},
+                        {"tag_name": "v1.0.0", "published_at": at(1), "draft": True}]
+    repo["files"] |= {"LICENSE-MIT": "", "LICENSE-APACHE": ""}
+    repo["license"] = {"spdx_id": "NOASSERTION", "name": "Other"}
+    repo["stars"] = None
+    data = facts.gather(fake_github.client(), "acme/widgets", now=NOW)
+    sheet = facts.markdown(data, NOW)
+    assert "Releases: 2 (1 of them prereleases)" in sheet and "latest v0.9.0" in sheet  # like GitHub's Latest badge
+    assert "several license files" in sheet and "LICENSE-APACHE" in sheet and "LICENSE-MIT" in sheet
+    assert "None stars" not in sheet and "stars" not in sheet
+    assert "Open Source Collective" not in sheet
+
+
+def test_facts_on_an_empty_repo(fake_github):
+    import httpx
+    repo = fake_github.add_repo("acme/empty")
+    repo["empty"] = True
+    original = fake_github._handle
+
+    def no_content(request):
+        if request.url.path.endswith("/contributors"):
+            fake_github.requests.append(request)
+            return httpx.Response(204)
+        return original(request)
+
+    fake_github._handle = no_content
+    data = facts.gather(fake_github.client(), "acme/empty", now=NOW)
+    assert data["contributors"]["count"] == 0
+    assert "# empty: project facts" in facts.markdown(data, NOW)

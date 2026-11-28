@@ -11,6 +11,7 @@ JEV_API_KEY set, one JEV request per PR adds three readings (text aimed at AI
 reviewers, claims the diff doesn't make, hard-coded inputs), as probabilities.
 """
 
+import re
 from dataclasses import asdict, dataclass, field
 
 from linus import diffcheck
@@ -19,6 +20,13 @@ from linus.launchpad import FIRST_TIMERS, MAINTAINERS, is_bot
 from linus.source import FileChange, linked_issues
 
 MAX_CALLS = {True: 35, False: 25}
+FILE_PAGES = 3  # 300 files per PR; a bigger PR is marked partly read
+# diffcheck knows Python; these cover what triage sees in other ecosystems.
+OTHER_DEPENDENCIES = re.compile(r"(^|/)(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?"
+                                r"|Cargo\.(toml|lock)|go\.(mod|sum)|Gemfile(\.lock)?|composer\.(json|lock))$")
+ANY_TEST_FILE = re.compile(r"(^|/)(tests?|__tests__|spec|e2e)/|(^|/)(test_[^/]*|[^/]*_test)\.\w+$"
+                           r"|[._](test|spec|cy|e2e)\.[cm]?[jt]sx?$")
+CODE = re.compile(r"\.(py|[cm]?[jt]sx?|go|rs|rb|java|kt|swift|c|cc|cpp|h|hpp|cs|php|scala|ex|exs)$")
 STATUS = {"added": "A", "removed": "D", "modified": "M", "renamed": "R", "copied": "A", "changed": "M"}
 LARGE = 500  # changed lines of code from a first-timer that deserve a note
 
@@ -47,7 +55,7 @@ def build_diff(files: list[dict]) -> tuple[str, list[FileChange], bool]:
         path, status = f.get("filename", ""), f.get("status", "modified")
         changes.append(FileChange(path, STATUS.get(status, "M"), int(f.get("additions") or 0),
                                   int(f.get("deletions") or 0)))
-        if "patch" not in f:
+        if not f.get("patch"):  # missing or null: binary, or too large for GitHub to show
             partial = partial or bool(f.get("changes"))
             continue
         old = "/dev/null" if status == "added" else f"a/{f.get('previous_filename') or path}"
@@ -75,10 +83,16 @@ def assess(pr: dict, files: list[dict]) -> Finding:
         look.append(f"adds {s.added_skips} skip or xfail marker{'s' if s.added_skips != 1 else ''}")
     if s.harness_files:
         look.append("changes how the tests run: " + ", ".join(s.harness_files[:3]))
-    if s.dependency_files:
-        look.append("changes dependencies (" + ", ".join(s.dependency_files[:3]) + "): a supply-chain decision")
-    if finding.first_timer and s.code_lines_changed > LARGE:
-        look.append(f"a first PR changing {s.code_lines_changed} lines of code; ask for an issue first")
+    deleted = [c.path for c in changes if c.status == "D" and ANY_TEST_FILE.search(c.path)
+               and not any(c.path.endswith(t) for t in s.removed_tests)]
+    if deleted:
+        look.append("deletes test files: " + ", ".join(deleted[:3]))
+    deps = list(dict.fromkeys(s.dependency_files + [c.path for c in changes if OTHER_DEPENDENCIES.search(c.path)]))
+    if deps:
+        look.append("changes dependencies (" + ", ".join(deps[:3]) + "): a supply-chain decision")
+    code_lines = sum(c.added + c.removed for c in changes if CODE.search(c.path) and not ANY_TEST_FILE.search(c.path))
+    if finding.first_timer and code_lines > LARGE:
+        look.append(f"a first PR changing {code_lines} lines of code; ask for an issue first")
     if partial:
         look.append("some files have no diff GitHub will show (binary or too large); check them by hand")
     finding.reasons = skip + look
@@ -88,8 +102,9 @@ def assess(pr: dict, files: list[dict]) -> Finding:
         "first PR here" if finding.first_timer else "",
         "links " + ", ".join(f"#{i}" for i in issues[:3]) if issues else "links no issue",
         "docs only" if s.docs_only else "",
-        "adds or changes tests" if s.test_files and not s.removed_tests else "",
-        f"{len(changes)} file{'s' if len(changes) != 1 else ''}, {s.code_lines_changed} code lines",
+        "adds or changes tests" if any(ANY_TEST_FILE.search(c.path) and c.status != "D" for c in changes)
+        and not s.removed_tests else "",
+        f"{len(changes)} file{'s' if len(changes) != 1 else ''}, {code_lines} code lines",
     ) if n]
     return finding
 
@@ -138,8 +153,10 @@ def group_signals(findings: list[Finding], outside: list[dict]) -> None:
         by_author[login] = by_author.get(login, 0) + 1
         for issue in linked_issues(f"{pr.get('title', '')}\n{pr.get('body') or ''}"):
             by_issue.setdefault(issue, []).append(pr["number"])
+    associations = {(pr.get("user") or {}).get("login", ""): pr.get("author_association") for pr in outside}
     for f in findings:
-        if by_author.get(f.author, 0) >= SPRAY:
+        # Only drive-by accounts: a regular contributor stacking PRs is normal.
+        if by_author.get(f.author, 0) >= SPRAY and associations.get(f.author) not in ("CONTRIBUTOR",):
             f.reasons.append(f"{by_author[f.author]} open PRs from @{f.author} at once; ask them to pick one")
             if f.level == REVIEW:
                 f.level = LOOK
@@ -165,11 +182,23 @@ def run(gh: GitHub, repo: str, *, jev=None, max_calls: int | None = None) -> dic
             unchecked.append(pr["number"])
             continue
         try:
-            files = gh.get(f"/repos/{repo}/pulls/{pr['number']}/files", per_page=100)
+            files, more = [], False
+            for page in range(1, FILE_PAGES + 1):
+                batch = gh.get(f"/repos/{repo}/pulls/{pr['number']}/files", per_page=100, page=page) or []
+                files += batch
+                if len(batch) < 100:
+                    break
+            else:
+                more = True
         except GitHubError as exc:
             errors.append(f"#{pr['number']}: {exc}"[:200])
             continue
         finding = assess(pr, files)
+        if more:
+            finding.partial = True
+            finding.reasons.append(f"over {len(files)} files; only the first {len(files)} were read")
+            if finding.level == REVIEW:
+                finding.level = LOOK
         if jev is not None:
             try:
                 readings(jev, pr, files, finding)

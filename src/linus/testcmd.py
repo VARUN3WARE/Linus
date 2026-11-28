@@ -20,14 +20,22 @@ import yaml
 # `rm -rf .tox`, `cat pytest.ini` and `my-pytest` don't count as running tests.
 TEST_RUN = re.compile(
     r"(?<![\w.-])(pytest|tox|nox|make tests?|hatch (?:run )?test|python3? -m unittest"
-    r"|(?:npm|pnpm|yarn|bun) (?:run )?test|npx (?:jest|vitest)|jest|vitest|cargo (?:test|nextest run)"
-    r"|go test|deno test)(?![\w.])"
+    r"|(?:npm|pnpm|yarn|bun) (?:run )?test|npx (?:jest|vitest)(?!-)|jest(?!-)|vitest(?!-)"
+    r"|cargo (?:test|nextest run)|go test|deno test)(?![\w.])"
 )
+# Builds the tests without running them.
+NOT_A_RUN = re.compile(r"--no-run\b|(?<!\S)-c(?!\S)")
+SHELL_LEAD = re.compile(r"^(then|do|else|time)\s+")
+# Which CI tools belong to which ecosystem: a Python repo's pytest job beats its frontend's npm test.
+TOOLS = {"python": {"pytest", "tox", "nox", "hatch", "unittest", "make"},
+         "node": {"npm", "pnpm", "yarn", "bun", "jest", "vitest", "deno", "make"},
+         "rust": {"cargo", "make"}, "go": {"go", "make"}}
+PYTHON_MANIFESTS = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "Pipfile")
 # Installing a test tool mentions it without running it.
 INSTALLER = re.compile(
     r"^(sudo\s+)?(pip3?\s+install|python3?\s+-m\s+pip\s+install|uv\s+pip\s+install|uv\s+add|uv\s+sync"
     r"|poetry\s+install|conda\s+install|pipx\s+install|apt(-get)?\s"
-    r"|npm\s+(ci|install|i)\b|pnpm\s+install|yarn(\s+install)?\s*($|&&|;)|bun\s+install|cargo\s+(build|fetch)\b"
+    r"|(npm|pnpm|bun)\s+(ci|install|i|add)\b|yarn\s+add\b|yarn(\s+install)?\s*($|&&|;)|cargo\s+(build|fetch)\b"
     r"|go\s+mod\s+download)"
 )
 NPM_PLACEHOLDER = "no test specified"  # `npm init`'s default test script, which only fails
@@ -49,22 +57,29 @@ def is_python(paths: Iterable[str]) -> bool:
 
 
 def ecosystem(paths: Iterable[str], language: str | None = None) -> str | None:
-    """python, node, rust or go, from the repo's manifests (GitHub's language breaks ties)."""
+    """python, node, rust or go. Python packaging (or GitHub calling it Python) always
+    means python, so a Django app with a React frontend, or a Rust extension built
+    with maturin, keeps its Python checks. Otherwise the root manifests decide, with
+    GitHub's language to break ties."""
     top = set(paths)
-    found = [eco for eco, markers in (("python", ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt")),
-                                      ("node", ("package.json",)), ("rust", ("Cargo.toml",)), ("go", ("go.mod",)))
-             if any(m in top for m in markers)]
-    by_language = {"Python": "python", "JavaScript": "node", "TypeScript": "node", "Rust": "rust", "Go": "go"}
+    if language == "Python" or any(m in top for m in PYTHON_MANIFESTS):
+        return "python"
+    found = [eco for eco, marker in (("node", "package.json"), ("rust", "Cargo.toml"), ("go", "go.mod"))
+             if marker in top]
+    by_language = {"JavaScript": "node", "TypeScript": "node", "Rust": "rust", "Go": "go"}
     if language in by_language and (by_language[language] in found or not found):
         return by_language[language]
     return found[0] if found else ("python" if is_python(top) else None)
 
 
-def detect(paths: Iterable[str], files: dict[str, str], workflows: dict[str, str]) -> TestCommand | None:
-    """The repo's test command from its CI, else pyproject.toml, else its tree."""
-    found = _from_ci(workflows)
-    if found:
-        return found
+def detect(paths: Iterable[str], files: dict[str, str], workflows: dict[str, str],
+           ecosystem: str | None = None) -> TestCommand | None:
+    """The repo's test command from its CI (preferring its own ecosystem's tools), else
+    pyproject.toml, else its tree, else other ecosystems' manifests."""
+    hits = _from_ci(workflows)
+    if hits:
+        own = [h for h in hits if h.tool in TOOLS.get(ecosystem or "", set())]
+        return (own or hits)[0]
     if "pyproject.toml" in files and _pyproject_uses_pytest(files["pyproject.toml"]):
         return TestCommand("pytest", "pytest", "pyproject.toml")
     paths = sorted(paths)
@@ -76,24 +91,42 @@ def detect(paths: Iterable[str], files: dict[str, str], workflows: dict[str, str
         if TEST_FILE.match(name) and {"test", "tests"} & set(dirs):
             return TestCommand("pytest", "pytest", path)
     if "package.json" in files and (script := _npm_test_script(files["package.json"])):
-        runner = ("pnpm" if "pnpm-lock.yaml" in paths else "yarn" if "yarn.lock" in paths
-                  else "bun" if {"bun.lockb", "bun.lock"} & set(paths) else "npm")
-        return TestCommand("bun run test" if runner == "bun" else f"{runner} test", runner, "package.json")
+        runner = node_runner(paths)
+        command = (f"{runner} run {script}" if script != "test" or runner == "bun"
+                   else f"{runner} test")
+        return TestCommand(command, runner, "package.json")
     if "Cargo.toml" in paths:
-        return TestCommand("cargo test", "cargo", "Cargo.toml")
-    if "go.mod" in paths:
+        return TestCommand("cargo test", "cargo", "Cargo.toml")  # Rust tests can live inline, in any file
+    if "go.mod" in paths and any(p.endswith("_test.go") for p in paths):
         return TestCommand("go test ./...", "go", "go.mod")
     return None
+
+
+def node_runner(paths: Iterable[str]) -> str:
+    """npm, pnpm, yarn or bun, from the lockfile at the root."""
+    top = set(paths)
+    return ("pnpm" if "pnpm-lock.yaml" in top else "yarn" if "yarn.lock" in top
+            else "bun" if {"bun.lockb", "bun.lock"} & top else "npm")
 
 
 def _npm_test_script(text: str) -> str | None:
     import json
 
     try:
-        script = (json.loads(text).get("scripts") or {}).get("test")
+        scripts = json.loads(text).get("scripts") or {}
     except (ValueError, AttributeError):
         return None
-    return script if isinstance(script, str) and script.strip() and NPM_PLACEHOLDER not in script else None
+    if not isinstance(scripts, dict):
+        return None
+
+    def real(name: str) -> bool:
+        value = scripts.get(name)
+        return isinstance(value, str) and bool(value.strip()) and NPM_PLACEHOLDER not in value
+
+    if real("test"):
+        return "test"
+    # No plain "test", but "test:unit" and friends are still how the tests run.
+    return next((name for name in sorted(scripts) if name.startswith("test") and real(name)), None)
 
 
 PLAIN = {"pytest": "pytest", "tox": "tox", "nox": "nox", "make": "make test", "hatch": "hatch test",
@@ -102,7 +135,9 @@ PLAIN = {"pytest": "pytest", "tox": "tox", "nox": "nox", "make": "make test", "h
          "go": "go test ./...", "deno": "deno test"}
 
 
-def _from_ci(workflows: dict[str, str]) -> TestCommand | None:
+def _from_ci(workflows: dict[str, str]) -> list[TestCommand]:
+    """Every test-running line in the workflows, in order."""
+    hits = []
     for path in sorted(workflows):
         try:
             doc = yaml.safe_load(workflows[path])
@@ -118,8 +153,8 @@ def _from_ci(workflows: dict[str, str]) -> TestCommand | None:
                     if hit:
                         # `tox -e ${{ matrix.env }}` only works inside CI: show the tool's plain form.
                         command = PLAIN[hit[1]] if "${{" in hit[0] else hit[0]
-                        return TestCommand(command, hit[1], path)
-    return None
+                        hits.append(TestCommand(command, hit[1], path))
+    return hits
 
 
 def _run_lines(run: str) -> list[str]:
@@ -137,21 +172,28 @@ def _run_lines(run: str) -> list[str]:
 
 def _test_line(line: str) -> tuple[str, str] | None:
     """(command, tool) if this line runs tests rather than installing a test tool."""
-    if line.startswith(("#", "echo ")):
+    if line.startswith(("#", "echo ", "printf ")):
         return None
+    line = re.sub(r"\s+#.*$", "", line)  # a trailing comment runs nothing
     while INSTALLER.match(line):
         # `pip install -e . && pytest` still runs pytest once the install is done
         parts = re.split(r"&&|;", line, maxsplit=1)
         if len(parts) == 1:
             return None
         line = parts[1].strip()
-    m = TEST_RUN.search(line)
-    if not m:
-        return None
-    word = m.group(1)
-    if "unittest" in word:
-        return line, "unittest"
-    return line, word.split()[1] if word.startswith("npx ") else word.split()[0]
+    # Each shell segment on its own: `then echo go test; fi` only prints.
+    for segment in re.split(r"&&|\|\||;|\|", line):
+        segment = SHELL_LEAD.sub("", segment.strip())
+        if segment.startswith(("echo ", "printf ", "#")) or INSTALLER.match(segment):
+            continue
+        m = TEST_RUN.search(segment)
+        if not m or NOT_A_RUN.search(segment[m.end():]):
+            continue
+        word = m.group(1)
+        if "unittest" in word:
+            return line, "unittest"
+        return line, word.split()[1] if word.startswith("npx ") else word.split()[0]
+    return None
 
 
 def _pyproject_uses_pytest(text: str) -> bool:

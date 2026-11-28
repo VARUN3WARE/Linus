@@ -507,3 +507,36 @@ def test_system_package_installs_are_not_usage_examples():
     report = assess(healthy(readme_text=readme), now=NOW)
     assert report.check("readme-install").outcome == PASS
     assert report.check("readme-usage").outcome == FAIL
+
+
+# Regressions from the third review: Python repos stay Python; installs name the right thing.
+
+def test_a_python_app_with_a_react_frontend_keeps_python_checks_and_drafts():
+    paths = ["pyproject.toml", "package.json", "app/views.py", "tests/test_views.py", "frontend/src/App.tsx"]
+    snap = healthy(language="TypeScript", paths=paths, workflows={}, files={
+        "pyproject.toml": PYPROJECT, "package.json": '{"name": "frontend", "private": true, "scripts": {"test": "jest"}}'})
+    report = assess(snap, now=NOW)
+    assert report.check("test-command").how == "`pytest` (from pyproject.toml)"
+    rendered = drafts.render(snap, report)
+    assert "- run: pip install" in rendered[".github/workflows/tests.yml"]
+    assert "npm" not in rendered[".github/workflows/tests.yml"]
+
+
+def test_install_suggestions_name_the_right_thing():
+    def install(**kw):
+        return launchpad.user_install(healthy(**kw))
+    private = {"package.json": '{"name": "web", "private": true}'}
+    assert install(language="TypeScript", paths=["package.json"], files=private) == \
+        "git clone https://github.com/acme/widgets.git"
+    crate = {"Cargo.toml": '[package]\nname = "widget-cli"\n'}
+    assert install(language="Rust", paths=["Cargo.toml", "src/main.rs"], files=crate) == "cargo install widget-cli"
+    assert install(language="Rust", paths=["Cargo.toml", "src/lib.rs"], files=crate) == "cargo add widget-cli"
+    gomod = {"go.mod": "module example.com/widgets/v2\n\ngo 1.22\n"}
+    assert install(language="Go", paths=["go.mod", "w.go"], files=gomod) == "go get example.com/widgets/v2"
+
+
+def test_more_test_layouts_are_not_no_tests():
+    for paths in (["rust/Cargo.toml", "rust/src/lib.rs"], ["package.json", "src/a.test.mjs"],
+                  ["package.json", "cypress/e2e/home.cy.ts"], ["deno.json", "mod_test.ts"]):
+        snap = bare(language="TypeScript" if "package.json" in paths or "deno.json" in paths else "Rust", paths=paths)
+        assert assess(snap, now=NOW).check("test-command").outcome == UNKNOWN, paths
