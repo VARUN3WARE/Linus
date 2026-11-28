@@ -934,7 +934,8 @@ def ready(
     as_json: bool = typer.Option(False, "--json", help="Print the report as JSON only."),
     draft: Path = typer.Option(None, "--draft", metavar="DIR",
                                help="Write starter files the repo is missing (CONTRIBUTING, templates, "
-                               "SECURITY) into DIR for you to review and commit. Never overwrites."),
+                               "SECURITY) into DIR, usually your local clone of the repo, for you to review, "
+                               "commit and push. Never overwrites."),
     verify: bool = typer.Option(False, "--verify", help="Run a pytest suite on a clean checkout in the sandbox "
                                 "(Python only; needs Docker and `make setup`)."),
     pr: bool = typer.Option(False, "--pr", help="Open a pull request (a draft where GitHub allows) with the starter "
