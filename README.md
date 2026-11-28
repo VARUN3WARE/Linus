@@ -112,6 +112,15 @@ were first-timers and how many came back, outside PRs merged, the median time
 to a first maintainer reply (and "9 in 10 within"), and who is still waiting.
 Read-only too (`--days 30` by default, `--json` for a dashboard).
 
+When PRs start arriving, `uv run linus triage you/widgets` sorts the open ones
+from outside by what deserves your time first. It runs the same deterministic
+diff checks as the close: forced test results, text aimed at AI reviewers,
+deleted tests or new skip markers, test-harness and dependency changes, one
+author opening many PRs at once, and how many PRs fix the same issue. With
+`JEV_API_KEY` set it adds readings, such as claims the diff doesn't make, that
+can raise a PR's level but never lower it. It labels, comments on and closes
+nothing, and "nothing found" means only that.
+
 Once an outside contributor has a merged PR, `ready` points you to `linus
 init`, so you can start paying for the next verified fixes. Why these checks,
 and why not others (stars, launch posts, money on beginner issues): a
@@ -325,6 +334,7 @@ Every command runs through `uv run` (or activate `.venv` first):
 |---|---|
 | `uv run linus ready OWNER/REPO` | Starting out: what strangers need to find, use, run and contribute to the repo, and who is waiting on you (read-only unless `--pr`) |
 | `uv run linus pulse OWNER/REPO` | First-timers, who came back, outside PRs merged, time to a first maintainer reply, who is waiting (read-only) |
+| `uv run linus triage OWNER/REPO` | Open PRs from outside, sorted by what deserves your time first (read-only recommendations) |
 | `uv run linus init OWNER/REPO` | Sets a repo up: token access, labels, starter rules, a sandbox with its dependencies |
 | `uv run linus status` | Every repo's latest month, and what needs you (approvals, flagged PRs, unfinished closes) |
 | `uv run linus payouts --csv FILE` | Approved payouts for whoever sends the money |

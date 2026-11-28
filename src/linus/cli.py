@@ -20,7 +20,7 @@ from rich.table import Table
 from typesafe_sdk import Noul
 
 from linus import demo as demo_mod
-from linus import drafts, economics, evals, github_report, launchpad, ledger, manage, publish, pulse, report, repos, sandbox
+from linus import drafts, economics, evals, github_report, launchpad, ledger, manage, publish, pulse, report, repos, sandbox, triage
 from linus.close import Close, Halted
 from linus.config import Settings, load_settings
 from linus.github import BOUNTY_LABEL, VERDICT_LABELS, GitHub, GitHubError, split_repo
@@ -1065,7 +1065,61 @@ def pulse_cmd(
                   f"{result.calls} API calls{left}.[/]")
 
 
+@app.command("triage", rich_help_panel="Start your project")
+def triage_cmd(
+    repo: str = typer.Argument(..., metavar="OWNER/REPO", help="A repo you run, e.g. you/widgets."),
+    as_json: bool = typer.Option(False, "--json", help="Print the findings as JSON only."),
+) -> None:
+    """Which open PRs deserve your time first: forced test results, text aimed at AI reviewers, deleted tests.
+
+    Recommendations only: GET requests, nothing labelled, commented or closed."""
+    settings = load_settings()
+    try:
+        split_repo(repo)
+    except ValueError as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(2) from exc
+    gh = _ready_client(settings)
+    jev = Jev(settings) if settings.jev_api_key else None
+    try:
+        result = triage.run(gh, repo, jev=jev)
+    except GitHubError as exc:
+        console.print(f"[red]Can't read {escape(repo)}:[/] {escape(str(exc))}")
+        raise typer.Exit(1) from exc
+    if as_json:
+        typer.echo(json.dumps(result, indent=2))
+        return
+    console.print(f"[bold]{escape(result['repo'])}[/] · {result['open_outside']} open PRs from outside"
+                  + (f" ({result['maintainer_prs']} from your team or bots not shown)" if result["maintainer_prs"]
+                     else ""))
+    styles = {triage.SKIP: "red", triage.LOOK: "yellow", triage.REVIEW: "green"}
+    for level in (triage.SKIP, triage.LOOK, triage.REVIEW):
+        group = [f for f in result["findings"] if f["level"] == level]
+        if not group:
+            continue
+        console.print()
+        console.print(f"[bold {styles[level]}]{level.capitalize()}[/] ({len(group)})")
+        for f in group:
+            console.print(f"  #{f['number']} @{escape(f['author'])} {escape(launchpad.shorten(f['title'], 60))}"
+                          f"  [dim]{f['url']}[/]")
+            for reason in f["reasons"]:
+                console.print(f"    - {escape(reason)}")
+            console.print(f"    [dim]{escape(' · '.join(f['notes']))}[/]")
+    if not result["findings"]:
+        console.print("No open pull requests from outside.")
+    if result["unchecked"]:
+        console.print(f"\n[yellow]![/] {len(result['unchecked'])} more not checked (call limit"
+                      + ("" if gh.authenticated else "; a GITHUB_TOKEN raises it") + ")")
+    for error in result["errors"]:
+        console.print(f"[yellow]![/] {escape(error)}")
+    console.print()
+    left = f", {result['rate_remaining']} left this hour" if result["rate_remaining"] else ""
+    console.print("[dim]Recommendations only: Linus labels, comments on and closes nothing. 'Nothing found' "
+                  f"means the checks found nothing, not that the PR is right. {result['calls']} API calls{left}."
+                  + ("" if jev else " JEV readings skipped (no JEV_API_KEY).") + "[/]")
+
+
 # `linus --help` lists commands in the order a maintainer uses them.
-ORDER = ["ready", "pulse", "init", "doctor", "close", "status", "approve", "payouts", "ledger", "receipt",
+ORDER = ["ready", "pulse", "triage", "init", "doctor", "close", "status", "approve", "payouts", "ledger", "receipt",
          "demo", "eval", "runs", "economics"]
 app.registered_commands.sort(key=lambda c: ORDER.index(c.name or c.callback.__name__))
