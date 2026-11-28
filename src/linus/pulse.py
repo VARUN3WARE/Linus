@@ -171,11 +171,15 @@ def lines(p: Pulse) -> list[tuple[str, str]]:
             ("First-timers (no merged PR yet)", f"{p.first_timers}"),
             ("Returning (have a merged PR)", f"{p.returning}"),
             ("Outside PRs merged", f"{p.merged_outside_prs}")]
-    if p.answered:
+    if p.answered >= 3:
         reply = f"median {duration(p.median_hours)}"
         if p.answered >= 5:
             reply += f" · 9 in 10 within {duration(p.p90_hours)}"
         rows.append(("First maintainer reply", f"{reply} ({p.answered} answered)"))
+    elif p.answered:
+        # Too few for a median to mean anything: just say how long each took.
+        rows.append(("First maintainer reply", f"{p.answered} answered, after {duration(p.median_hours)}"
+                     + ("" if p.answered == 1 else " (median)")))
     elif not p.outside_items:
         rows.append(("First maintainer reply", "nobody has asked anything yet"))
     else:

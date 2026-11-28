@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from linus import mdscan, testcmd
+from linus.source import linked_issues
 from linus.github import GitHub, GitHubError
 
 PASS, FAIL, UNKNOWN = "pass", "fail", "unknown"
@@ -756,7 +757,7 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
                 start = f"Under `# {shorten(h1, 40)}`, add" if h1 else f"Start with `# {name}`, then"
                 add("readme-intro", "find", FAIL, f"{snap.readme_path} has no opening paragraph saying what it is",
                     f"{start}: {name} is a <what> for <who>. It <does X> so you can <Y>.",
-                    f"open {snap.readme_path} with what it is and who it's for")
+                    f"start {snap.readme_path} with one sentence: what it is and who it's for")
             install = user_install(snap)
             blocks = code_blocks(text)
             anywhere = next((m.group(0).strip() for b in blocks if (m := INSTALL_LINE.search(b))), None)
@@ -985,7 +986,8 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
     if hits:
         add("placeholders", "contribute", FAIL, "; ".join(hits[:3]) + (f" (+{len(hits) - 3} more)" if len(hits) > 3
                                                                          else ""),
-            "Replace the placeholder with a real contact (an email address or a link).",
+            "Fill in each line it names: a TODO(you) is yours to write (an install or test command, a contact); "
+            "replace [INSERT …] with a real contact (an email address or a link).",
             "replace placeholder text in your policy files")
     elif policy:
         add("placeholders", "contribute", PASS, "no placeholder text in " + ", ".join(label for _, label in policy))
@@ -1095,6 +1097,14 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
                      "contributors, so their replies may not count. A token from a member fixes that.")
     if snap.items_truncated:
         notes.append("Only the newest 100 open issues and PRs were read.")
+    competing: dict[int, list[int]] = {}
+    for i in snap.items:
+        if i["is_pr"] and _outside(i):
+            for linked in linked_issues(f"{i['title']}\n{i.get('body') or ''}")[:3]:
+                competing.setdefault(linked, []).append(i["number"])
+    for linked, prs in sorted(competing.items()):
+        if len(prs) > 1:
+            notes.append(f"{len(prs)} open PRs fix #{linked}: compare them with `uv run linus triage {snap.repo}`")
     # Older than the window, still open, never commented on: free to spot, no extra calls.
     silent = [i for i in snap.items if _outside(i) and not i["comments"] and (_time(i["created_at"]) or now) < cutoff]
     if silent:
@@ -1127,9 +1137,15 @@ def next_steps(checks: list[Check], waiting: list[dict], promise_hours: int = DE
                       "title": f'reply to @{w["author"]} on #{w["number"]} "{shorten(w["title"], 60)}"',
                       "detail": f"Opened {ago(w['age_hours'])}{first}, no reply from a maintainer yet "
                                 f"(your promise: {promise_text(promise_hours)}).",
-                      "why": WHY["waiting"][0], "tag": WHY["waiting"][1], "fix": "", "url": w["url"]})
+                      "why": WHY["waiting"][0] if w["kind"] == "pr" else
+                      "People who hear back from a maintainer are more likely to come back and contribute.",
+                      "tag": WHY["waiting"][1], "fix": "", "url": w["url"]})
     failing = {c.id: c for c in checks if c.outcome == FAIL and c.id != "waiting"}
     order = ["license", *RANK, *sorted(set(failing) - set(RANK) - {"license"})]
+    if drafted or starter_pr:
+        # The files are written: finishing that (push or merge) is quicker than anything else left.
+        moved = [i for i in order if failing.get(i) and failing[i].draftable]
+        order = ["license", *moved, *[i for i in order if i not in moved and i != "license"]]
     draftable = [c for c in (failing.get(i) for i in order) if c and c.draftable]
     bundle = len(draftable) >= 2 or bool(draftable and (drafted or starter_pr))
     for check_id in order:
@@ -1188,23 +1204,39 @@ def compare(previous: dict | None, report: Report) -> dict | None:
     None on a first check."""
     if not previous:
         return None
-    old = {c["id"]: c["outcome"] for c in (previous.get("report") or {}).get("checks", [])}
+    before = (previous.get("report") or {})
+    old = {c["id"]: c["outcome"] for c in before.get("checks", [])}
+    # A ? that didn't count (nothing to check yet, e.g. no policy files) turning ✗ is new;
+    # a ? where Linus couldn't look hides what it was, so it isn't.
+    didnt_apply = {c["id"] for c in before.get("checks", []) if c.get("counted") is False}
     fixed = [c.id for c in report.checks if old.get(c.id) == FAIL and c.outcome == PASS]
-    new = [c.id for c in report.checks if old.get(c.id) == PASS and c.outcome == FAIL]
-    return {"checked_at": previous.get("checked_at"), "fixed": fixed, "new": new}
+    new = [c.id for c in report.checks if c.id != "waiting" and c.outcome == FAIL
+           and (old.get(c.id) == PASS or (old.get(c.id) == UNKNOWN and c.id in didnt_apply))]
+    was = {w["number"]: w for w in before.get("waiting", []) if w.get("overdue")}
+    now_overdue = {w["number"] for w in report.waiting if w["overdue"]}
+    still = {w["number"] for w in report.waiting}
+    answered = [w for n, w in sorted(was.items()) if n not in still]
+    return {"checked_at": previous.get("checked_at"), "fixed": fixed, "new": new,
+            "answered": [{"number": w["number"], "author": w["author"]} for w in answered],
+            "overdue_before": len(was), "overdue_now": len(now_overdue)}
 
 
 def since_line(since: dict, report: Report) -> str:
-    when = str(since.get("checked_at") or "")[:16].replace("T", " ")
-    if not since["fixed"] and not since["new"]:
-        return f"No change since your last check ({when[:10]})."
+    when = str(since.get("checked_at") or "")[:16].replace("T", " ") + " UTC"
     parts = []
+    if since.get("answered"):
+        parts.append("answered or closed: " + ", ".join(f"@{w['author']} on #{w['number']}"
+                                                         for w in since["answered"][:3]))
     if since["fixed"]:
         parts.append("fixed " + ", ".join(NAMES.get(i, i) for i in since["fixed"]))
+    before, now = since.get("overdue_before", 0), since.get("overdue_now", 0)
+    if before != now:
+        parts.append(f"waiting past your promise: {now} (was {before})")
     if since["new"]:
-        news = [report.check(i).how if i == "waiting" else NAMES.get(i, i) for i in since["new"]]
-        parts.append("new to do: " + ", ".join(news))
-    return f"Since your last check ({when} UTC): " + " · ".join(parts)
+        parts.append("new to do: " + ", ".join(NAMES.get(i, i) for i in since["new"]))
+    if not parts:
+        return f"No change since your last check ({when})."
+    return f"Since your last check ({when}): " + " · ".join(parts)
 
 
 # -- persistence -------------------------------------------------------------------------------

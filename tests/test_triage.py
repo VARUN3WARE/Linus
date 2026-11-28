@@ -167,7 +167,8 @@ def test_choice_cli_output(monkeypatch, tmp_path, fake_github):
     monkeypatch.setattr(cli, "_ready_client", lambda settings: fake_github.client())
     out = " ".join(CliRunner().invoke(cli.app, ["triage", "acme/widgets"]).output.split())
     assert "#12 has 3 open PRs. Linus doesn't pick" in out
-    assert f"Review first: #{a['number']} (order: nothing found, CI passed, adds tests, then oldest)" in out
+    assert f"Suggested review order: #{a['number']}," in out and "rule: nothing found, CI passed" in out
+    assert "You decide what to merge" in out and "Approve and run" in out
     assert f"We merged #{a['number']} for it" in out
 
 

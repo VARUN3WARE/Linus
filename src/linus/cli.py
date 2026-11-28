@@ -817,6 +817,10 @@ def payouts(
 
 # -- starting a project: linus ready ----------------------------------------------------
 
+def _push_command(directory: str, files: list[str]) -> str:
+    return f'cd {directory} && git add {" ".join(files)} && git commit -m "Add starter files" && git push'
+
+
 def _write_client(settings: Settings) -> GitHub:
     """The client for `ready --pr`'s writes: no redirects (a POST must not turn into a GET)."""
     return GitHub(settings.github_token)
@@ -913,14 +917,19 @@ def _print_ready(rep: launchpad.Report, all_: bool, footer: list[str], since: st
     else:
         console.print("[green]Nothing to fix, and nobody is waiting past your promise.[/]")
     if all_:
-        table = Table(title="Every check", show_lines=False)
-        for name in ("area", "check", "", "how Linus knows", "fix"):
-            table.add_column(name, overflow="fold")
-        for c in rep.checks:
-            how = escape(c.how) + (f"\n[dim]{escape(c.model_note)}[/]" if c.model_note else "")
-            table.add_row(launchpad.GATES[c.gate], c.id, f"[{colors[c.outcome]}]{launchpad.MARK[c.outcome]}[/]",
-                          how, escape(c.fix) if c.outcome == "fail" else "")
-        console.print(table)
+        console.print()
+        console.print("[bold]Every check[/]")
+        for gate, title in launchpad.GATES.items():
+            console.print(f"[bold]{title}[/]")
+            for c in (c for c in rep.checks if c.gate == gate):
+                mark = f"[{colors[c.outcome]}]{launchpad.MARK[c.outcome]}[/]"
+                console.print(f"  {mark} {escape(launchpad.NAMES.get(c.id, c.id))}: {escape(c.how)}", soft_wrap=True)
+                if c.outcome == "fail" and c.fix:
+                    console.print(f"      Fix: {escape(c.fix)}", soft_wrap=True)
+                if c.url and c.outcome == "fail":
+                    console.print(f"      {c.url}", soft_wrap=True)
+                if c.model_note:
+                    console.print(f"      [dim]{escape(c.model_note)}[/]", soft_wrap=True)
     console.print()
     for line in footer:
         console.print(f"[dim]{line}[/]")
@@ -1031,7 +1040,7 @@ def ready(
     drafted_not_pushed = bool(drafted and pushed_before and not written)
     if drafted_not_pushed:
         rep.notes.append(f"{snap.default_branch} doesn't have the starter files you drafted on "
-                         f"{drafted['at'][:10]} yet.")
+                         f"{drafted['at'][:10]} yet: {_push_command(drafted['dir'], drafted['files'])}")
     launchpad.save(settings.state_dir, rep, drafted, starter_pr)
     if since is not None:
         since["drafted_not_pushed"] = drafted_not_pushed
@@ -1054,7 +1063,8 @@ def ready(
     footer.append(f"{rep.calls} API calls{left}."
                   + ("" if gh.authenticated else " No GITHUB_TOKEN: a read-only token raises the limit to 5,000."))
     if draft is None:
-        footer.insert(0, "More: --all · starter files to review: --draft DIR")
+        wants_draft = any(c.draftable and c.outcome == launchpad.FAIL for c in rep.checks) and not drafted
+        footer.insert(0, "More: --all" + (" · starter files to review: --draft DIR" if wants_draft else ""))
     _print_ready(rep, all_, [escape(line) for line in footer],
                  launchpad.since_line(since, rep) if since is not None else "")
     if draft is not None:
@@ -1067,8 +1077,13 @@ def ready(
             console.print("Nothing drafted: Linus couldn't list the repo's files, so it can't tell what's missing."
                           if "tree" in snap.unknown else "No starter files to draft: GitHub already has them.")
         if written:
-            console.print("Review them, then commit and push them yourself (git add … && git commit && git push). "
-                          "They're committed under your name.")
+            console.print("Review them, then commit and push them yourself; they're committed under your name:")
+            console.print(f"  {_push_command(str(draft), written)}", soft_wrap=True)
+            inside = subprocess.run(["git", "-C", str(draft), "rev-parse", "--show-toplevel"],
+                                    capture_output=True, text=True).returncode == 0
+            if not inside:
+                console.print(f"[yellow]Note:[/] {escape(str(draft))} isn't a git clone: copy these files into your "
+                              f"clone of {escape(snap.repo)} first.")
     if pr:
         console.print()
         if pr_error:
@@ -1184,7 +1199,7 @@ def triage_cmd(
         for p in group["prs"]:
             opened = launchpad._time(p["created_at"])
             ci = p["ci"] or "?"
-            facts_ = [p["level"], ci if ci == "no check runs" else f"CI {ci}",
+            facts_ = [p["level"], "CI didn't run" if ci == "no check runs" else f"CI {ci}",
                       "adds tests" if p["adds_tests"] else "no test changes",
                       f"{p['code_lines']} code lines"]
             if opened:
@@ -1196,10 +1211,15 @@ def triage_cmd(
         if first is None:
             console.print("  None of them was checked (call limit): run triage again later.")
             continue
-        console.print(f"  Review first: #{first} (order: {triage.CHOICE_RULE})")
-        gfi = f"https://github.com/{result['repo']}/labels/good%20first%20issue"
+        order_ = ", ".join(f"#{p['number']}" for p in group["prs"] if p["level"] != triage.NOT_CHECKED)
+        console.print(f"  Suggested review order: {order_} (rule: {triage.CHOICE_RULE}). You decide what to merge.")
+        if any(p["ci"] == "no check runs" for p in group["prs"]):
+            console.print("  CI didn't run: for a first-time contributor, GitHub may be waiting for you to click "
+                          "\"Approve and run\" on the PR.")
+        issues_page = f"https://github.com/{result['repo']}/issues"
         console.print(f'  To the others, once you merge one (change #{first} if you merge another): "Thanks for '
-                      f'working on #{issue}! We merged #{first} for it. Want to pick another? {gfi}"')
+                      f'working on #{issue}! We merged #{first} for it. Want to pick another issue? {issues_page}"',
+                      soft_wrap=True)
     if result["unchecked"]:
         console.print(f"\n[yellow]![/] {len(result['unchecked'])} more not checked (call limit"
                       + ("" if gh.authenticated else "; a GITHUB_TOKEN raises it") + ")")

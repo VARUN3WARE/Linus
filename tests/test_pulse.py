@@ -64,7 +64,7 @@ def test_pulse_cli(monkeypatch, tmp_path, fake_github):
     monkeypatch.setattr(cli, "datetime", type("Fixed", (datetime,), {"now": classmethod(lambda c, tz=None: NOW)}))
 
     out = " ".join(CliRunner().invoke(cli.app, ["pulse", "acme/widgets"]).output.split())
-    assert "median 16 hours (2 answered)" in out and "@lee" in out and "1 PR)" in out
+    assert "2 answered, after 16 hours (median)" in out and "@lee" in out and "1 PR)" in out
     data = json.loads(CliRunner().invoke(cli.app, ["pulse", "acme/widgets", "--json"]).output)
     assert data["first_timers"] == 2
     assert CliRunner().invoke(cli.app, ["pulse", "nope"]).exit_code == 2

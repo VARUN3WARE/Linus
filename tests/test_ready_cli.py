@@ -614,3 +614,37 @@ def test_a_run_that_cant_read_the_files_keeps_the_drafted_state(monkeypatch, tmp
     fake_github.fail = None
     again = json.loads(run("acme/widgets", "--json").output)
     assert next(s for s in again["next"] if s["kind"] == "draft")["title"].startswith("push the")
+
+
+
+# -- second usability test ------------------------------------------------------------------------
+
+def test_a_reply_shows_in_the_since_line(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    item = fake_github.add_issue("acme/widgets", "Crash", "alice-dev", "NONE", created_at=ago(5))
+    env(monkeypatch, tmp_path, fake_github)
+    run("acme/widgets")
+    fake_github.add_comment("acme/widgets", item["number"], "acme", "OWNER")
+    result = run("acme/widgets")
+    assert f"answered or closed: @alice-dev on #{item['number']}" in result.flat
+    assert "waiting past your promise: 0 (was 1)" in result.flat
+
+
+def test_forgot_to_push_shows_the_command_first(monkeypatch, tmp_path, fake_github):
+    fresh_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+    drafted = run("acme/widgets", "--draft", str(tmp_path / "clone"))
+    assert "git add CONTRIBUTING.md" in drafted.flat and "isn't a git clone" in drafted.flat
+    again = run("acme/widgets")
+    assert "git push" in again.flat and "--draft DIR" not in again.flat
+    data = json.loads(run("acme/widgets", "--json").output)
+    kinds = [s["kind"] for s in data["next"]]
+    assert kinds.index("draft") <= 1  # right after the license, if that's missing
+
+
+def test_ready_points_to_triage_when_prs_compete(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    for who in ("amy", "ben"):
+        fake_github.add_issue("acme/widgets", "fix", who, "NONE", pr=True, body="Fixes #1", created_at=ago(1))
+    env(monkeypatch, tmp_path, fake_github)
+    assert "2 open PRs fix #1: compare them with `uv run linus triage acme/widgets`" in run("acme/widgets").flat

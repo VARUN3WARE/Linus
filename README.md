@@ -103,11 +103,12 @@ Then: reply to @sam on #25 "Fix parse_duration to support seconds" · add a lice
   starter files, the next step is a single `--draft` (or `--pr`) run that
   fixes them all.
 - **Re-runs show progress.** Each run after the first says what changed since
-  the last check ("fixed CONTRIBUTING, issue/PR templates · new to do: 1
-  person waiting past your promise"). If you drafted starter files but GitHub
-  doesn't have them yet, the step becomes "push the N starter files you
-  drafted", with the git commands. After `--pr`, it becomes "merge your
-  starter-files pull request".
+  the last check ("answered or closed: @alice on #1 · fixed CONTRIBUTING ·
+  waiting past your promise: 0 (was 1)"). If you drafted starter files but
+  GitHub doesn't have them yet, the step moves up to "push the N starter
+  files you drafted", with the exact git command. After `--pr`, it becomes
+  "merge your starter-files pull request". When several open PRs fix the
+  same issue, `ready` points you to `triage`.
 - **Five gates, 21 checks:** description and topics; a README with an opening,
   install and usage blocks, working links and a size GitHub will render; an
   OSI-approved license; a test command (Python, JavaScript/TypeScript, Rust
@@ -174,9 +175,9 @@ deterministic diff checks as the close:
 Each PR also gets neutral notes: first PR here, linked issues, other open PRs
 fixing the same issue, tests added. When several PRs fix the same issue,
 triage lays them side by side (what it found, CI status from check runs, tests added,
-size, age, first PR or not), names which to review first by a stated rule (nothing
+size, age, first PR or not), suggests a review order by a stated rule (nothing
 found, CI passed, adds tests, then oldest) and gives a thank-you note for the
-others. It doesn't pick a winner. CI status costs one more GET per competing
+others. You decide what to merge. CI status costs one more GET per competing
 PR, inside the same call limit. With `JEV_API_KEY` set it adds readings,
 such as claims the diff doesn't make, that can raise a PR to "look closely"
 but never lower it. It labels, comments on and closes nothing.
