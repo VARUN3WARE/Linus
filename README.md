@@ -124,9 +124,10 @@ Then: reply to @sam on #25 "Fix parse_duration to support seconds" · add a lice
 
 ### `linus pulse`: how the people who show up are treated
 
-`uv run linus pulse you/widgets` shows outside issues and PRs and from how many people, how many
-were first-timers and how many came back, outside PRs merged, the median time
-to a first maintainer reply (and "9 in 10 within"), and who is still waiting.
+`uv run linus pulse you/widgets` shows outside issues and PRs and from how
+many people, how many of them have no merged work here yet and how many have,
+outside PRs merged, the median time to a first maintainer reply (and "9 in 10
+within"), how many were closed with no reply, and who is still waiting.
 Read-only too (`--days 30` by default, `--json` for a dashboard).
 
 ### `linus triage`: which PRs deserve your time
