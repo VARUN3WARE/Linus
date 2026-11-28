@@ -577,7 +577,8 @@ def _replied(item: dict, replies: list[dict]) -> bool:
 
 
 def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datetime,
-           bounty_labels: tuple[str, ...] = ("bounty",), promise_is_default: bool = True,
+           bounty_labels: tuple[str, ...] = ("bounty",), unpaid_labels: tuple[str, ...] = (),
+           promise_is_default: bool = True,
            checked_at: str | None = None) -> Report:
     checks: list[Check] = []
 
@@ -879,7 +880,8 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
             add("good-first-issues", "contribute", PASS, f"{len(gfis)} open, all say what done means")
 
     bounty = {b.lower() for b in bounty_labels}
-    paid_gfis = [i for i in gfis if _labels(i) & bounty]
+    protected = {u.lower() for u in unpaid_labels}
+    paid_gfis = [i for i in gfis if _labels(i) & bounty and not _labels(i) & protected]
     if issues_gap:
         add("bounty-on-gfi", "contribute", UNKNOWN, issues_gap)
     elif paid_gfis:
@@ -888,6 +890,8 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
             if len(paid_gfis) > 1 else f"#{paid_gfis[0]['number']} is both good first issue and bounty",
             "Remove one label. Keep good first issues unpaid; pay later verified work with `linus close`.",
             "take the bounty off good first issues")
+    elif protected and any(_labels(i) & bounty for i in gfis):
+        add("bounty-on-gfi", "contribute", PASS, "your bounty rules keep good first issues unpaid (cold_start)")
     else:
         add("bounty-on-gfi", "contribute", PASS, "no good first issue carries a bounty label")
 

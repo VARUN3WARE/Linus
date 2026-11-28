@@ -133,11 +133,30 @@ class Close:
             return "reject", "docs-only PRs are not eligible under bounty.yml"
         if not signals.docs_only and issue is None:
             return "reject", "does not fix an issue labelled for this bounty"
+        if cold := self._cold_start(pr, issue):
+            return cold
         gate = gates.run(self.jev, pr, issue, diff, signals)
         data["gate"] = asdict(gate)
         if gate.decision == "reject":
             return "reject", gate.reason
         return None, ""
+
+    def _cold_start(self, pr: PullRequest, issue: Issue | None) -> tuple[str, str] | None:
+        """bounty.yml's cold_start rules, checked before any model or sandbox spend."""
+        unpaid = {label.lower() for label in self.policy.unpaid_labels}
+        if issue and unpaid & {label.lower() for label in issue.labels}:
+            return "reject", (f"fixes #{issue.number}, a good first issue: those stay unpaid under "
+                              "bounty.yml (cold_start.unpaid_labels)")
+        if self.policy.first_pr_unpaid:
+            earlier = self.source.merged_before(pr)
+            if earlier is None:
+                return "flag", (f"bounty.yml pays only contributors with an earlier merged PR, and Linus "
+                                f"can't see {pr.author}'s history here")
+            if not earlier:
+                return "reject", (f"{pr.author}'s first PR here: first PRs are unpaid under bounty.yml "
+                                  "(cold_start.first_pr_unpaid); once one is merged, the next verified fix "
+                                  "can be paid")
+        return None
 
     def _oracle(self, issue: Issue, pr: PullRequest, signals: DiffSignals) -> Oracle:
         # Only a valid oracle in the current format is reused: a failed build may have

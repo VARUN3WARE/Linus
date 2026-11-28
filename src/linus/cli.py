@@ -821,16 +821,18 @@ def _ready_client(settings: Settings) -> GitHub:
     return GitHub(settings.github_token, follow_redirects=True)
 
 
-def _bounty_labels(settings: Settings, repo: str) -> tuple[str, ...]:
-    """The labels that mean money on this repo: `bounty`, plus the ones in the rules `init` wrote."""
-    labels = {BOUNTY_LABEL[0]}
+def _bounty_rules(settings: Settings, repo: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(labels that mean money, labels that stay unpaid) from the rules `init` wrote, if any."""
+    labels, unpaid = {BOUNTY_LABEL[0]}, set()
     local = repos.home(settings.state_dir, repo) / "bounty.yml"
     if local.exists():
         try:
-            labels |= set(load_policy(local).issue_labels)
+            rules = load_policy(local)
+            labels |= set(rules.issue_labels)
+            unpaid |= set(rules.unpaid_labels)
         except (PolicyError, OSError):
             pass  # a broken local rules file is `close`'s problem to report, not `ready`'s
-    return tuple(sorted(labels))
+    return tuple(sorted(labels)), tuple(sorted(unpaid))
 
 
 def _promise(settings: Settings, repo: str, given: str | None) -> tuple[int, bool]:
@@ -938,8 +940,9 @@ def ready(
     else:
         snap_note = ""
     hours, is_default = _promise(settings, snap.repo, promise)  # saved under GitHub's spelling of the name
-    rep = launchpad.assess(snap, promise_hours=hours, now=now, bounty_labels=_bounty_labels(settings, snap.repo),
-                           promise_is_default=is_default)
+    bounty_labels, unpaid_labels = _bounty_rules(settings, snap.repo)
+    rep = launchpad.assess(snap, promise_hours=hours, now=now, bounty_labels=bounty_labels,
+                           unpaid_labels=unpaid_labels, promise_is_default=is_default)
     if snap_note:
         rep.notes.insert(0, snap_note)
     footer = []

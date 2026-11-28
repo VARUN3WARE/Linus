@@ -89,6 +89,11 @@ class LocalSource:
     def diff(self, pr: PullRequest) -> str:
         return self._git("diff", "--no-color", "--no-renames", "--unified=3", pr.base_sha, pr.head_sha)
 
+    def merged_before(self, pr: PullRequest) -> bool | None:
+        """Did the PR's author have another PR merged here, opened before this one?
+        None: this source has no history to tell (the local demo month)."""
+        return None
+
     def changes(self, pr: PullRequest) -> list[FileChange]:
         """Renames show as a delete plus an add, so both paths are attributed."""
         statuses = {}
@@ -151,6 +156,19 @@ class GitHubSource(LocalSource):
         self.root = settings.state_dir / "github"
         self.repo = self.root / f"{owner}__{name}"
         self._synced = False
+
+    @cached_property
+    def _merged(self) -> list[tuple[str, str, int]]:
+        """(author, created_at, number) of every merged PR, read once per close."""
+        return [((p.get("user") or {}).get("login", ""), p.get("created_at", ""), p["number"])
+                for p in self.client.paginate(f"/repos/{self.name}/pulls", state="closed")
+                if p.get("merged_at")]
+
+    def merged_before(self, pr: PullRequest) -> bool | None:
+        if self.contributor_from_commits:
+            return None  # authors come from commits, not GitHub accounts: no history to match
+        return any(author == pr.author and number != pr.number and created < pr.created_at
+                   for author, created, number in self._merged)
 
     @cached_property
     def issues(self) -> dict[int, Issue]:

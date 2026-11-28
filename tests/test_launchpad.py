@@ -448,3 +448,9 @@ def test_org_repo_without_a_token_says_private_members_may_be_missed():
     snap = healthy(owner_type="Organization", authenticated=False, items=healthy().items + [issue(12)],
                    replies={"12": []})
     assert any("private" in n for n in assess(snap, now=NOW).notes)
+
+
+def test_cold_start_rules_make_a_bounty_on_a_good_first_issue_safe():
+    snap = healthy(items=[issue(12, labels=["good first issue", "bounty"], body="- [ ] do it")])
+    check = assess(snap, now=NOW, unpaid_labels=("good first issue",)).check("bounty-on-gfi")
+    assert check.outcome == PASS and "cold_start" in check.how

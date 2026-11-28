@@ -328,7 +328,13 @@ Every command runs through `uv run` (or activate `.venv` first):
 | `uv run linus economics` | Measured cost per run and per PR, plus projections; writes `economics.json` and `economics.csv` |
 
 Rules for a pool: budget per currency, point table, cap, minimum payout,
-duplicate threshold, excluded authors. Linus takes them from `--policy FILE`,
+duplicate threshold, excluded authors, and (in the starter rules `init`
+writes) a `cold_start:` section. With it, issues labelled `good first issue`
+stay unpaid even if they also carry the bounty label: paid beginner issues
+now attract races of AI-generated PRs. And a contributor's first PR is unpaid
+until one of theirs has been merged, so money goes to people who already
+know the project. Both are checked before any model or sandbox spend; when
+Linus can't see a contributor's history, the PR goes to a human. Linus takes them from `--policy FILE`,
 else the repo's `.github/bounty.yml`, else the copy `linus init` wrote, else
 [`bounty.yml`](bounty.yml) here (the demo's rules). Each close shows which, and
 every receipt records the rules' SHA-256. A typo gets a plain error, not a

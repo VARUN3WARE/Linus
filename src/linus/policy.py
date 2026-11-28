@@ -36,6 +36,10 @@ class Policy:
     excluded_authors: frozenset[str]
     sha256: str
     origin: str = ""  # where these rules were read from, for people
+    # Cold start (optional section): issues with these labels never pay, and a
+    # contributor's first PR is unpaid until one of theirs has been merged.
+    unpaid_labels: tuple[str, ...] = ()
+    first_pr_unpaid: bool = False
 
     @property
     def primary_currency(self) -> str:
@@ -91,6 +95,19 @@ def parse(raw: bytes, origin: str = "") -> Policy:
     authors = exclude.get("authors") or []
     if not isinstance(authors, list):
         raise PolicyError(f"exclude.authors must be a list of GitHub usernames, got {authors!r}")
+    cold = data.get("cold_start") or {}
+    if not isinstance(cold, dict):
+        raise PolicyError("`cold_start:` must be a section with unpaid_labels and first_pr_unpaid")
+    unpaid = cold.get("unpaid_labels") or []
+    if not isinstance(unpaid, list) or not all(isinstance(x, str) and x for x in unpaid):
+        raise PolicyError(f"cold_start.unpaid_labels must list label names, got {unpaid!r}")
+    first_pr = cold.get("first_pr_unpaid", False)
+    if not isinstance(first_pr, bool):
+        raise PolicyError(f"cold_start.first_pr_unpaid must be true or false, got {first_pr!r}")
+    paid_and_unpaid = {x.lower() for x in labels} & {x.lower() for x in unpaid}
+    if paid_and_unpaid:
+        raise PolicyError(f"{sorted(paid_and_unpaid)[0]!r} is in both eligible.issue_labels and "
+                          "cold_start.unpaid_labels")
     return Policy(
         budget={str(k): _number(v, f"budget.{k}") for k, v in budget.items()},
         issue_labels=tuple(labels),
@@ -107,6 +124,8 @@ def parse(raw: bytes, origin: str = "") -> Policy:
         excluded_authors=frozenset(str(a) for a in authors),
         sha256=hashlib.sha256(raw).hexdigest(),
         origin=origin,
+        unpaid_labels=tuple(unpaid),
+        first_pr_unpaid=first_pr,
     )
 
 
@@ -156,4 +175,13 @@ anti_gaming:
 exclude:
   bots: true
   authors: []               # e.g. your own team: [alice, bob]
+
+cold_start:
+  # Good first issues are for people learning the project. Paying for them
+  # attracts races of AI-generated PRs, so they stay unpaid even if they also
+  # carry the bounty label.
+  unpaid_labels: [good first issue, good-first-issue]
+  # A contributor's first PR here is unpaid; once one of theirs has been merged,
+  # their next verified fix can be paid. Set to false to pay first PRs too.
+  first_pr_unpaid: true
 """

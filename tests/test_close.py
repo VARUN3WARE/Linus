@@ -322,3 +322,50 @@ def test_edited_receipt_is_refused(tmp_path, monkeypatch):
     raw = (close.run_dir / "ledger.proposed.jsonl").read_bytes()
     problems = ledger.proposal_problems(raw, summary, close.run_dir / "receipts")
     assert "#1: receipt does not match the hash in the proposal" in problems
+
+
+# -- cold start (bounty.yml cold_start) ---------------------------------------------
+
+DOCS_FREE_DIFF = "diff --git a/lib.py b/lib.py\n--- a/lib.py\n+++ b/lib.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+
+
+def _cold(tmp_path, monkeypatch, **rules):
+    from dataclasses import replace
+    close = _close(tmp_path, monkeypatch, [_pr(1, author="newdev")])
+    close.policy = replace(POLICY, **rules)
+    close.source.diffs = {1: DOCS_FREE_DIFF}
+    close.source.changes = lambda pr: []
+    asked = []
+    monkeypatch.setattr(close_mod.gates, "run", lambda *a: asked.append(a) or close_mod.gates.GateResult(
+        "proceed", "passed cheap gates", {}, ""))
+    return close, asked
+
+
+def test_good_first_issues_stay_unpaid_before_any_spend(tmp_path, monkeypatch):
+    close, asked = _cold(tmp_path, monkeypatch, unpaid_labels=("good first issue",))
+    issue = types.SimpleNamespace(number=7, labels=("bounty", "Good First Issue"))
+    verdict, reason = close._gate(_pr(1, author="newdev"), issue, {})
+    assert verdict == "reject" and "#7, a good first issue" in reason and asked == []
+
+
+def test_first_pr_is_unpaid_until_one_is_merged(tmp_path, monkeypatch):
+    close, asked = _cold(tmp_path, monkeypatch, first_pr_unpaid=True)
+    issue = types.SimpleNamespace(number=1, labels=("bounty",))
+
+    close.source.merged_before = lambda pr: False
+    verdict, reason = close._gate(_pr(1, author="newdev"), issue, {})
+    assert verdict == "reject" and "first PR" in reason and asked == []
+
+    close.source.merged_before = lambda pr: None
+    verdict, reason = close._gate(_pr(1, author="newdev"), issue, {})
+    assert verdict == "flag" and "history" in reason and asked == []
+
+    close.source.merged_before = lambda pr: True
+    assert close._gate(_pr(1, author="newdev"), issue, {}) == (None, "")
+    assert len(asked) == 1
+
+
+def test_without_cold_start_nothing_changes(tmp_path, monkeypatch):
+    close, asked = _cold(tmp_path, monkeypatch)
+    issue = types.SimpleNamespace(number=7, labels=("bounty", "good first issue"))
+    assert close._gate(_pr(1), issue, {}) == (None, "") and len(asked) == 1
