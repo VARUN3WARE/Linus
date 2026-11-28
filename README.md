@@ -121,6 +121,16 @@ author opening many PRs at once, and how many PRs fix the same issue. With
 can raise a PR's level but never lower it. It labels, comments on and closes
 nothing, and "nothing found" means only that.
 
+When you're ready to apply for a grant, an award or sponsorship, `uv run linus
+facts you/widgets --out facts.md` writes a dated fact sheet that links each
+fact to where a reviewer can check it. It covers what the project is, when it
+started, its license, releases, contributors, outside PRs merged in a year,
+first-timers and reply times over 90 days, and how it's run. Programs mostly
+reward existing use and a track record, and their rules change often, so it
+names no programs and estimates no money. It does say when a rule is
+structural, for example that some fiscal hosts accept only
+organisation-owned repos.
+
 Once an outside contributor has a merged PR, `ready` points you to `linus
 init`, so you can start paying for the next verified fixes. Why these checks,
 and why not others (stars, launch posts, money on beginner issues): a
@@ -335,6 +345,7 @@ Every command runs through `uv run` (or activate `.venv` first):
 | `uv run linus ready OWNER/REPO` | Starting out: what strangers need to find, use, run and contribute to the repo, and who is waiting on you (read-only unless `--pr`) |
 | `uv run linus pulse OWNER/REPO` | First-timers, who came back, outside PRs merged, time to a first maintainer reply, who is waiting (read-only) |
 | `uv run linus triage OWNER/REPO` | Open PRs from outside, sorted by what deserves your time first (read-only recommendations) |
+| `uv run linus facts OWNER/REPO` | A dated, checkable fact sheet for grant, award and sponsorship applications (read-only) |
 | `uv run linus init OWNER/REPO` | Sets a repo up: token access, labels, starter rules, a sandbox with its dependencies |
 | `uv run linus status` | Every repo's latest month, and what needs you (approvals, flagged PRs, unfinished closes) |
 | `uv run linus payouts --csv FILE` | Approved payouts for whoever sends the money |

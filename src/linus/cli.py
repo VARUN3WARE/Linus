@@ -20,7 +20,7 @@ from rich.table import Table
 from typesafe_sdk import Noul
 
 from linus import demo as demo_mod
-from linus import drafts, economics, evals, github_report, launchpad, ledger, manage, publish, pulse, report, repos, sandbox, triage
+from linus import drafts, economics, evals, facts, github_report, launchpad, ledger, manage, publish, pulse, report, repos, sandbox, triage
 from linus.close import Close, Halted
 from linus.config import Settings, load_settings
 from linus.github import BOUNTY_LABEL, VERDICT_LABELS, GitHub, GitHubError, split_repo
@@ -1119,7 +1119,39 @@ def triage_cmd(
                   + ("" if jev else " JEV readings skipped (no JEV_API_KEY).") + "[/]")
 
 
+@app.command("facts", rich_help_panel="Start your project")
+def facts_cmd(
+    repo: str = typer.Argument(..., metavar="OWNER/REPO", help="A repo you run, e.g. you/widgets."),
+    out: Path = typer.Option(None, "--out", metavar="FILE", help="Also write the sheet to FILE (Markdown)."),
+    as_json: bool = typer.Option(False, "--json", help="Print the facts as JSON only."),
+) -> None:
+    """A dated fact sheet for grant, award and sponsorship applications, each fact with a link to check it.
+
+    Read-only. Names no programs and estimates no money: rules change, so check each program yourself."""
+    settings = load_settings()
+    try:
+        split_repo(repo)
+    except ValueError as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(2) from exc
+    gh = _ready_client(settings)
+    now = datetime.now(timezone.utc)
+    try:
+        data = facts.gather(gh, repo, now=now)
+    except GitHubError as exc:
+        console.print(f"[red]Can't read {escape(repo)}:[/] {escape(str(exc))}")
+        raise typer.Exit(1) from exc
+    if as_json:
+        typer.echo(json.dumps(data, indent=2))
+        return
+    text = facts.markdown(data, now)
+    typer.echo(text)
+    if out:
+        out.write_text(text)
+        console.print(f"[dim]wrote {escape(str(out))} ({data['calls']} API calls)[/]")
+
+
 # `linus --help` lists commands in the order a maintainer uses them.
-ORDER = ["ready", "pulse", "triage", "init", "doctor", "close", "status", "approve", "payouts", "ledger", "receipt",
+ORDER = ["ready", "pulse", "triage", "facts", "init", "doctor", "close", "status", "approve", "payouts", "ledger", "receipt",
          "demo", "eval", "runs", "economics"]
 app.registered_commands.sort(key=lambda c: ORDER.index(c.name or c.callback.__name__))

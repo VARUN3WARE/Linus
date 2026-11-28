@@ -106,6 +106,8 @@ class FakeGitHub:
                        "description": repo.get("description", ""), "topics": repo.get("topics", []),
                        "license": repo.get("license"), "archived": repo.get("archived", False),
                        "language": repo.get("language"), "owner": {"type": repo.get("owner_type", "User")},
+                       "created_at": repo.get("created_at", "2026-06-01T00:00:00Z"),
+                       "stargazers_count": repo.get("stars", 0), "forks_count": repo.get("forks", 0),
                        "html_url": f"https://github.com/{repo['full_name']}"})
         if rest == "/readme":
             if "readme" not in repo:
@@ -132,6 +134,8 @@ class FakeGitHub:
                 return httpx.Response(404, json={"message": "Resource not accessible by integration"})
             repo.setdefault("branches", {"main": "sha-main"})[body["ref"].removeprefix("refs/heads/")] = body["sha"]
             return ok({"ref": body["ref"], "object": {"sha": body["sha"]}}, 201)
+        if rest == "/contributors":
+            return ok(repo.get("contributors", []))
         if rest in ("/releases", "/tags"):
             return ok(repo.get(rest[1:], []))
         if rest == "/private-vulnerability-reporting":
