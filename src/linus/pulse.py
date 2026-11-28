@@ -168,14 +168,16 @@ def lines(p: Pulse) -> list[tuple[str, str]]:
 
     rows = [("Outside issues and PRs", f"{p.outside_items} ({n(p.outside_issues, 'issue')}, {n(p.outside_prs, 'PR')}) "
                                        f"from {p.people} {'person' if p.people == 1 else 'people'}"),
-            ("No merged work here yet", f"{p.first_timers}"),
-            ("Have merged work here", f"{p.returning}"),
+            ("First-timers (no merged PR yet)", f"{p.first_timers}"),
+            ("Returning (have a merged PR)", f"{p.returning}"),
             ("Outside PRs merged", f"{p.merged_outside_prs}")]
     if p.answered:
         reply = f"median {duration(p.median_hours)}"
         if p.answered >= 5:
             reply += f" · 9 in 10 within {duration(p.p90_hours)}"
         rows.append(("First maintainer reply", f"{reply} ({p.answered} answered)"))
+    elif not p.outside_items:
+        rows.append(("First maintainer reply", "nobody has asked anything yet"))
     else:
         rows.append(("First maintainer reply", "none answered in this window"))
     if p.closed_unanswered:

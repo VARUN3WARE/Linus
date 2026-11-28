@@ -113,7 +113,7 @@ def test_no_keys_no_docker_still_works(monkeypatch, tmp_path, fake_github):
 
     result = run("acme/widgets")
     assert result.exit_code == 0, result.output
-    assert "Model readings skipped (no JEV_API_KEY)" in result.flat
+    assert "JEV" not in result.flat  # no key: no model talk at all
 
 
 def test_bad_input_and_missing_repo(monkeypatch, tmp_path, fake_github):
@@ -142,10 +142,10 @@ def test_the_promise_is_saved(monkeypatch, tmp_path, fake_github):
     env(monkeypatch, tmp_path, fake_github)
 
     first = run("acme/widgets")
-    assert "(default; set yours with --promise)" in first.flat
+    assert "(a default; set yours with --promise)" in first.flat
     run("acme/widgets", "--promise", "2d")
     again = run("acme/widgets")
-    assert "reply promise: 2 days" in again.flat and "(default" not in again.flat
+    assert "you aim to reply within 2 days" in again.flat and "a default" not in again.flat
 
 
 def test_an_overdue_newcomer_is_the_next_step(monkeypatch, tmp_path, fake_github):
@@ -176,7 +176,7 @@ def test_draft_writes_reviewable_files_and_never_overwrites(monkeypatch, tmp_pat
     assert (out / ".github/pull_request_template.md").exists()
     assert (out / ".github/ISSUE_TEMPLATE/bug_report.md").exists()
     assert "TODO(you)" in (out / "SECURITY.md").read_text()
-    assert "commit them yourself" in result.flat
+    assert "commit and push them yourself" in result.flat
     assert plain.exit_code == 0
 
     (out / "CONTRIBUTING.md").write_text("mine")
@@ -254,7 +254,7 @@ def test_bridge_to_bounties_after_an_outside_merge(monkeypatch, tmp_path, fake_g
                           merged_at=ago(3))
     env(monkeypatch, tmp_path, fake_github)
     result = run("acme/widgets")
-    assert "outside contributors (1 merged PRs)" in result.flat and "linus init acme/widgets" in result.flat
+    assert "outside contributors (1 merged PRs from others" in result.flat and "linus init acme/widgets" in result.flat
 
 
 # -- --verify (sandbox and git mocked) -----------------------------------------------------------
@@ -524,3 +524,23 @@ def test_release_nudge_reads_the_compare_endpoint(monkeypatch, tmp_path, fake_gi
     result = run("acme/widgets")
     assert "14 commits since v0.1.0 (60 days ago)" in result.flat
     assert len(fake_github.requests) <= 35
+
+
+
+def test_a_pasted_github_link_works(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+    assert run("https://github.com/acme/widgets").exit_code == 0
+    assert run("https://github.com/acme/widgets.git").exit_code == 0
+    assert cli._repo_arg("github.com/acme/widgets/issues/3") == "acme/widgets"
+
+
+def test_day_zero_bundles_the_draftable_fixes(monkeypatch, tmp_path, fake_github):
+    fresh_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+    data = json.loads(run("acme/widgets", "--json").output)
+    draft = next(s for s in data["next"] if s["kind"] == "draft")
+    assert "--draft" in draft["fix"] and "push" in draft["fix"] and len(draft["fixes"]) >= 2
+    assert not {s["id"] for s in data["next"]} & set(draft["fixes"])
+    verify = next(c for c in data["checks"] if c["id"] == "verify")
+    assert verify["counted"] is False and data["gates"]["run"]["unknown"] == 0

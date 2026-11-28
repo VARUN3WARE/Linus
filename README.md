@@ -75,20 +75,21 @@ uv run linus ready you/widgets --all                # every check, with how Linu
 ```
 
 ```text
-you/widgets · main · checked 2026-11-29 09:02 UTC · reply promise: 3 days (default; set yours with --promise)
+you/widgets · main · checked 2026-11-29 09:02 UTC · you aim to reply within 3 days (a default; set yours with --promise)
+✓ done · ✗ to do · ? couldn't check
 
  Find it             ✓ 5  ✗ 3
  Allowed to use it   ✗ 1
- Can run it          ✓ 1  ✗ 2  ? 1
- Can contribute      ✓ 1  ✗ 5  ? 1
+ Can run it          ✓ 1  ✗ 2
+ Can contribute      ✓ 1  ✗ 5
  Gets an answer      ✗ 2 people waiting past your promise
 
 Next: reply to @newdev on #23 "fix: correct edge cases in chunk and slugify"
   Opened 9 days ago, their first pull request here, no reply from a maintainer yet (your promise: 3 days).
   Why: Newcomers who hear back from a maintainer are more likely to come back; only about 4 in 10
-  contributors whose PR stalled return. [studies]
+  contributors whose PR stalled return. (research)
 
-Then: reply to @sam on #25 "Fix parse_duration to support seconds" · add a license (license) · and 10 more (--all)
+Then: reply to @sam on #25 "Fix parse_duration to support seconds" · add a license · and 8 more (--all)
 ```
 
 (Each step also prints its link, and a footer counts the API calls.)
@@ -96,11 +97,16 @@ Then: reply to @sam on #25 "Fix parse_duration to support seconds" · add a lice
 - **Three outcomes, no score.** Each check is ✓ (with how Linus knows), ✗
   (with one concrete fix) or ? (Linus couldn't tell, and says why). A ? is
   never counted as a failure, and there is no grade or percentage anywhere.
+  Checks that don't apply yet (no good first issues to check, no policy files
+  to read, `--verify` not run) are left out of the counts.
+- **Day 0 is one step, not ten.** When two or more ✗ come from missing
+  starter files, the next step is a single `--draft` (or `--pr`) run that
+  fixes them all.
 - **Five gates, 21 checks:** description and topics; a README with an opening,
   install and usage blocks, working links and a size GitHub will render; an
   OSI-approved license; a test command (Python, JavaScript/TypeScript, Rust
   or Go), CI that runs it, a release (and commits since it), and `verify`,
-  which is ? unless you pass `--verify`; CONTRIBUTING that shows how to run
+  which counts only when you pass `--verify`; CONTRIBUTING that shows how to run
   the tests, a stated AI policy, issue and PR templates, a private way to
   report security holes, no `[INSERT CONTACT METHOD]` left in policy files,
   good first issues that say what done means, and no bounty on them unless

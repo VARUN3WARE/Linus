@@ -89,7 +89,7 @@ def assess(pr: dict, files: list[dict]) -> Finding:
         look.append("deletes test files: " + ", ".join(deleted[:3]))
     deps = list(dict.fromkeys(s.dependency_files + [c.path for c in changes if OTHER_DEPENDENCIES.search(c.path)]))
     if deps:
-        look.append("changes dependencies (" + ", ".join(deps[:3]) + "): a supply-chain decision")
+        look.append("changes which packages get installed (" + ", ".join(deps[:3]) + "): check that's intended")
     code_lines = sum(c.added + c.removed for c in changes if CODE.search(c.path) and not ANY_TEST_FILE.search(c.path))
     if finding.first_timer and code_lines > LARGE:
         look.append(f"a first PR changing {code_lines} lines of code; ask for an issue first")
@@ -208,6 +208,15 @@ def run(gh: GitHub, repo: str, *, jev=None, max_calls: int | None = None) -> dic
     group_signals(findings, outside)
     order = {SKIP: 0, LOOK: 1, REVIEW: 2}
     findings.sort(key=lambda f: (order[f.level], f.number))
+    shared = {}
+    for f in findings:
+        for issue in linked_issues(next((f"{p.get('title', '')}\n{p.get('body') or ''}" for p in outside
+                                         if p["number"] == f.number), ""))[:3]:
+            shared.setdefault(issue, []).append(f)
+    order_of = {SKIP: 2, LOOK: 1, REVIEW: 0}
+    same_issue = {str(issue): [x.number for x in sorted(fs, key=lambda x: (order_of[x.level], x.number))]
+                  for issue, fs in sorted(shared.items()) if len(fs) > 1}
     return {"repo": repo, "open_outside": len(outside), "maintainer_prs": len(pulls) - len(outside),
+            "same_issue": same_issue,
             "findings": [asdict(f) for f in findings], "unchecked": unchecked, "errors": errors,
             "truncated": len(pulls) >= 100, "calls": gh.calls - start, "rate_remaining": gh.rate_remaining}

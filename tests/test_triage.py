@@ -76,7 +76,7 @@ def test_triage_cli_is_read_only_and_skips_maintainers_and_bots(monkeypatch, tmp
     monkeypatch.setattr(cli, "_ready_client", lambda settings: fake_github.client())
 
     out = " ".join(CliRunner().invoke(cli.app, ["triage", "acme/widgets"]).output.split())
-    assert "2 open PRs from outside (2 from your team or bots not shown)" in out
+    assert "2 open PRs from others (2 from your team or bots not shown)" in out
     assert out.index("Probably not worth your time (1)") < out.index("Nothing found (1)")
     assert "#2 @mallory" in out and "labels, comments on and closes nothing" in out
     assert {r.method for r in fake_github.requests} == {"GET"}

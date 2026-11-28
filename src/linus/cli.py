@@ -32,8 +32,9 @@ from linus.source import GitHubSource, LocalSource
 from linus.store import Store
 from linus.tracing import init_tracing, shutdown_tracing
 
-app = typer.Typer(no_args_is_help=True, help="Linus: pays only for proven open-source work. "
-                  "Starting out? `linus ready OWNER/REPO`. Paying contributors? `linus init OWNER/REPO`.")
+app = typer.Typer(no_args_is_help=True, help="Linus: helps strangers find, use and contribute to your open-source "
+                  "project, then pays only for proven work. Starting out? `linus ready OWNER/REPO`. Paying "
+                  "contributors? `linus init OWNER/REPO`.")
 # LINUS_RECORD=out.svg saves the session as a terminal screenshot.
 _RECORD = os.getenv("LINUS_RECORD")
 console = Console(record=bool(_RECORD), width=132 if _RECORD else None)
@@ -821,6 +822,16 @@ def _write_client(settings: Settings) -> GitHub:
     return GitHub(settings.github_token)
 
 
+REPO_URL = re.compile(r"^(?:https?://)?(?:www\.)?github\.com/([^/\s]+/[^/\s#?]+?)(?:\.git)?(?:[/#?].*)?$", re.I)
+TAGS = {"studies": "research", "fact": "fact", "convention": "common practice"}
+
+
+def _repo_arg(text: str) -> str:
+    """OWNER/REPO, also from a pasted https://github.com/OWNER/REPO link."""
+    m = REPO_URL.match((text or "").strip())
+    return m.group(1) if m else (text or "").strip()
+
+
 def _ready_client(settings: Settings) -> GitHub:
     """The GitHub client for `ready` (a seam for tests). GET only, so it follows
     redirects: a renamed repo still opens."""
@@ -859,9 +870,10 @@ def _promise(settings: Settings, repo: str, given: str | None) -> tuple[int, boo
 def _print_ready(rep: launchpad.Report, all_: bool, footer: list[str]) -> None:
     when = rep.checked_at[:16].replace("T", " ")
     promise = launchpad.promise_text(rep.promise_hours)
-    default = " (default; set yours with --promise)" if rep.promise_is_default else ""
+    default = " (a default; set yours with --promise)" if rep.promise_is_default else ""
     console.print(f"[bold]{escape(rep.repo)}[/] · {escape(rep.default_branch)} · checked {when} UTC · "
-                  f"reply promise: {promise}{default}")
+                  f"you aim to reply within {promise}{default}")
+    console.print("[dim]✓ done · ✗ to do · ? couldn't check[/]")
     console.print()
     counts = rep.gates()
     colors = {"pass": "green", "fail": "red", "unknown": "yellow"}
@@ -876,14 +888,14 @@ def _print_ready(rep: launchpad.Report, all_: bool, footer: list[str]) -> None:
         console.print(" " * 21 + "waiting, within your promise: " + ", ".join(
             f"#{w['number']} @{escape(w['author'])} ({launchpad.ago(w['age_hours'])})" for w in within[:5]))
     for note in rep.notes:
-        console.print(f"[yellow]![/] {escape(note)}")
+        console.print(f"[yellow]Note:[/] {escape(note)}")
     console.print()
     if rep.next:
         first = rep.next[0]
         console.print(f"[bold]Next:[/] {escape(first['title'])}")
         console.print(f"  {escape(first['detail'])}")
         if first["why"]:
-            console.print(f"  Why: {escape(first['why'])} \\[{first['tag']}]")
+            console.print(f"  Why: {escape(first['why'])} ({TAGS.get(first['tag'], first['tag'])})")
         if first["fix"]:
             console.print(f"  Fix: {escape(first['fix'])}")
         check = rep.check(first["id"]) if first["kind"] == "check" else None
@@ -891,8 +903,7 @@ def _print_ready(rep: launchpad.Report, all_: bool, footer: list[str]) -> None:
             console.print(f"  [dim]{escape(check.model_note)}[/]")
         if first["url"]:
             console.print(f"  {first['url']}")
-        rest = [escape(s["title"]) + (f" ({escape(s['id'])})" if s["kind"] == "check" else "")
-                for s in rep.next[1:3]]
+        rest = [escape(s["title"]) for s in rep.next[1:3]]
         if rest:
             console.print()
             console.print("[bold]Then:[/] " + " · ".join(rest)
@@ -900,7 +911,9 @@ def _print_ready(rep: launchpad.Report, all_: bool, footer: list[str]) -> None:
     else:
         console.print("[green]Nothing to fix, and nobody is waiting past your promise.[/]")
     if all_:
-        table = Table("gate", "check", "", "how Linus knows", "fix", title="Every check", show_lines=False)
+        table = Table(title="Every check", show_lines=False)
+        for name in ("area", "check", "", "how Linus knows", "fix"):
+            table.add_column(name, overflow="fold")
         for c in rep.checks:
             how = escape(c.how) + (f"\n[dim]{escape(c.model_note)}[/]" if c.model_note else "")
             table.add_row(launchpad.GATES[c.gate], c.id, f"[{colors[c.outcome]}]{launchpad.MARK[c.outcome]}[/]",
@@ -932,6 +945,7 @@ def ready(
 
     Read-only (GET requests only, nothing posted) unless you pass --pr. Works without a token on public repos."""
     settings = load_settings()
+    repo = _repo_arg(repo)
     try:
         split_repo(repo)
         if promise:
@@ -974,8 +988,6 @@ def ready(
                 footer.append(f"Model readings: {asked} from JEV, shown as notes; they never change a check.")
         except Exception as exc:  # noqa: BLE001 - a reading is optional, never fatal
             footer.append(f"Model readings failed: {escape(str(exc))[:160]}")
-    else:
-        footer.append("Model readings skipped (no JEV_API_KEY).")
     launchpad.save(settings.state_dir, rep)
     written: list[str] = []
     skipped: list[str] = []
@@ -998,8 +1010,9 @@ def ready(
             raise typer.Exit(1)
         return
     if rep.outside_merged and not (repos.home(settings.state_dir, snap.repo) / "repo.json").exists():
-        footer.insert(0, f"You have outside contributors ({rep.outside_merged} merged PRs). When you want to "
-                         f"reward the next ones for verified work: uv run linus init {snap.repo}")
+        footer.insert(0, f"You have outside contributors ({rep.outside_merged} merged PRs from others among your "
+                         "latest 100 closed). When you want to reward the next ones for verified work: "
+                         f"uv run linus init {snap.repo}")
     left = f", {rep.rate_remaining} left this hour" if rep.rate_remaining else ""
     footer.append(f"{rep.calls} API calls{left}."
                   + ("" if gh.authenticated else " No GITHUB_TOKEN: a read-only token raises the limit to 5,000."))
@@ -1016,7 +1029,7 @@ def ready(
             console.print("Nothing drafted: Linus couldn't list the repo's files, so it can't tell what's missing."
                           if "tree" in snap.unknown else "No starter files to draft: GitHub already has them.")
         if written:
-            console.print("Review them, then commit them yourself (git add … && git commit). "
+            console.print("Review them, then commit and push them yourself (git add … && git commit && git push). "
                           "They're committed under your name.")
     if pr:
         console.print()
@@ -1046,6 +1059,7 @@ def pulse_cmd(
 
     Read-only: GET requests only, nothing posted."""
     settings = load_settings()
+    repo = _repo_arg(repo)
     try:
         split_repo(repo)
     except ValueError as exc:
@@ -1088,6 +1102,7 @@ def triage_cmd(
 
     Recommendations only: GET requests, nothing labelled, commented or closed."""
     settings = load_settings()
+    repo = _repo_arg(repo)
     try:
         split_repo(repo)
     except ValueError as exc:
@@ -1104,7 +1119,8 @@ def triage_cmd(
         typer.echo(json.dumps(result, indent=2))
         return
     least = "at least " if result["truncated"] else ""
-    console.print(f"[bold]{escape(result['repo'])}[/] · {least}{result['open_outside']} open PRs from outside"
+    n = result["open_outside"]
+    console.print(f"[bold]{escape(result['repo'])}[/] · {least}{n} open PR{'' if n == 1 else 's'} from others"
                   + (f" ({result['maintainer_prs']} from your team or bots not shown)" if result["maintainer_prs"]
                      else ""))
     styles = {triage.SKIP: "red", triage.LOOK: "yellow", triage.REVIEW: "green"}
@@ -1121,7 +1137,12 @@ def triage_cmd(
                 console.print(f"    - {escape(reason)}")
             console.print(f"    [dim]{escape(' · '.join(f['notes']))}[/]")
     if not result["findings"]:
-        console.print("No open pull requests from outside.")
+        console.print("No open pull requests from others.")
+    if result["same_issue"]:
+        console.print()
+        console.print("[bold]Several PRs fix the same issue[/] (listed with nothing-found first):")
+        for issue, numbers in result["same_issue"].items():
+            console.print(f"  #{issue}: " + ", ".join(f"#{n}" for n in numbers))
     if result["unchecked"]:
         console.print(f"\n[yellow]![/] {len(result['unchecked'])} more not checked (call limit"
                       + ("" if gh.authenticated else "; a GITHUB_TOKEN raises it") + ")")
@@ -1130,8 +1151,7 @@ def triage_cmd(
     console.print()
     left = f", {result['rate_remaining']} left this hour" if result["rate_remaining"] else ""
     console.print("[dim]Recommendations only: Linus labels, comments on and closes nothing. 'Nothing found' "
-                  f"means the checks found nothing, not that the PR is right. {result['calls']} API calls{left}."
-                  + ("" if jev else " JEV readings skipped (no JEV_API_KEY).") + "[/]")
+                  f"means the checks found nothing, not that the PR is right. {result['calls']} API calls{left}.[/]")
 
 
 @app.command("facts", rich_help_panel="Start your project")
@@ -1144,6 +1164,7 @@ def facts_cmd(
 
     Read-only. Names no programs and estimates no money: rules change, so check each program yourself."""
     settings = load_settings()
+    repo = _repo_arg(repo)
     try:
         split_repo(repo)
     except ValueError as exc:

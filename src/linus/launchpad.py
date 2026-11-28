@@ -154,6 +154,8 @@ class Check:
     fix: str = ""
     action: str = ""   # the short imperative used when this becomes a next step
     model_note: str | None = None
+    counted: bool = True     # False when it doesn't apply yet (nothing to check): left out of the gate counts
+    draftable: bool = False  # `--draft` / `--pr` writes the file that fixes it
 
 
 @dataclass
@@ -179,7 +181,8 @@ class Report:
     def gates(self) -> dict:
         counts = {g: {"pass": 0, "fail": 0, "unknown": 0} for g in GATES}
         for c in self.checks:
-            counts[c.gate][c.outcome] += 1
+            if c.counted:
+                counts[c.gate][c.outcome] += 1
         return counts
 
     def to_json(self) -> dict:
@@ -723,7 +726,7 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
             intro = mdscan.intro_paragraph(text, min_words=4) or html_intro(text)
             if intro:
                 # A logo in place of a `# title` is common in well-run repos; the opening is what counts.
-                add("readme-intro", "find", PASS, f"H1 '{shorten(h1, 60)}' and an opening paragraph" if h1
+                add("readme-intro", "find", PASS, f"title '{shorten(h1, 60)}' and an opening paragraph" if h1
                     else "an opening paragraph (the title is an image or HTML)")
             else:
                 start = f"Under `# {shorten(h1, 40)}`, add" if h1 else f"Start with `# {name}`, then"
@@ -794,7 +797,7 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
         add("license", "use", FAIL, "GitHub can't recognise your license file",
             "Use an unmodified license text so GitHub can detect it. " + license_fix, "use a standard license text")
     elif spdx in OSI:
-        add("license", "use", PASS, f"{spdx} (OSI-approved)")
+        add("license", "use", PASS, f"{spdx}, a standard open-source license (OSI-approved)")
     else:
         add("license", "use", UNKNOWN, f"{spdx} isn't in Linus's OSI list; check https://opensource.org/licenses")
 
@@ -823,7 +826,10 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
 
     all_workflows = [p for p in snap.paths if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", p)]
     ci_fix = {
-        "python": "Review the tests.yml from `--draft DIR`, or use GitHub's Actions → Python application starter.",
+        "python": ("Review the tests.yml from `--draft DIR`, or use GitHub's Actions → Python application starter."
+                   if cmd and cmd.tool == "pytest" else
+                   "Add a workflow that runs your tests on every PR: GitHub's Actions → Python application starter "
+                   "does."),
         "node": "Add a workflow that runs your test script on every PR: GitHub's Actions → Node.js starter does.",
         "rust": "Add a workflow that runs `cargo test` on every PR: GitHub's Actions → Rust starter does.",
         "go": "Add a workflow that runs `go test ./...` on every PR: GitHub's Actions → Go starter does.",
@@ -856,6 +862,7 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
             "`git tag v0.1.0 && git push origin v0.1.0`, then Releases → Draft a new release → "
             "Generate release notes.", "make a first release")
     add("verify", "run", UNKNOWN, "tests not run by Linus (add --verify; needs Docker)")
+    checks[-1].counted = False  # not part of the counts unless --verify ran
 
     # Gate 4: can contribute. Community files may be the repo's own or the
     # account's defaults from OWNER/.github (GitHub shows those on every repo).
@@ -867,8 +874,10 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
         add("contributing", "contribute", UNKNOWN, contrib_gap)
     elif not contrib_key:
         add("contributing", "contribute", FAIL, "no CONTRIBUTING file",
-            "Review the CONTRIBUTING.md from `--draft DIR` (it uses your real test command), then commit it.",
+            "Review the CONTRIBUTING.md from `--draft DIR` "
+            + ("(it uses your real test command), then commit it." if cmd else "(fill in its TODO lines), then commit it."),
             "add a CONTRIBUTING.md")
+        checks[-1].draftable = True
     elif contrib is None:
         add("contributing", "contribute", UNKNOWN,
             missing(f"file:{contrib_key}") or f"{contrib_label} not read")
@@ -903,6 +912,7 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
     else:
         add("ai-policy", "contribute", FAIL, "no stated policy on AI-assisted contributions", ai_fix,
             "say how you treat AI-assisted PRs")
+        checks[-1].draftable = not contrib_key  # the drafted CONTRIBUTING.md has the section
 
     issue_t, pr_t = templates_present(snap.paths)
     d_issue, d_pr = templates_present(snap.default_paths) if snap.defaults_repo else (False, False)
@@ -920,6 +930,7 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
         add("templates", "contribute", FAIL, "no " + " and no ".join(lacking),
             "Review the templates from `--draft DIR`, then commit them.",
             "add " + " and ".join(f"{'an' if x[0] in 'aeiou' else 'a'} {x}" for x in lacking))
+        checks[-1].draftable = True
 
     sec_key, sec_label, sec_gap = locate(snap, SECURITY_RX)
     sec_fix = ("Review the SECURITY.md from `--draft DIR`, and turn on Settings → Code security → "
@@ -933,6 +944,7 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
     elif snap.pvr is False and not sec_gap:
         add("security", "contribute", FAIL, "no SECURITY.md and private vulnerability reporting is off", sec_fix,
             "give people a private way to report security problems")
+        checks[-1].draftable = True
     else:
         add("security", "contribute", UNKNOWN, sec_gap or
             "no SECURITY.md; whether private vulnerability reporting is on needs admin access to see", sec_fix)
@@ -955,6 +967,7 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
         add("placeholders", "contribute", PASS, "no placeholder text in " + ", ".join(label for _, label in policy))
     else:
         add("placeholders", "contribute", UNKNOWN, "no CONTRIBUTING, CODE_OF_CONDUCT or SECURITY file to read yet")
+        checks[-1].counted = False
 
     issues_gap = missing("issues")
     open_issues = [i for i in snap.items if not i["is_pr"]]
@@ -965,8 +978,9 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
         add("good-first-issues", "contribute", UNKNOWN, "none among the newest 100 open issues and PRs read")
     elif not gfis:
         add("good-first-issues", "contribute", FAIL, "none open",
-            "Label 1 to 3 small, scoped issues `good first issue`. Say which files are involved, what done looks "
-            "like, how to test it, and who will review. Keep them unpaid.", "label 1 to 3 good first issues")
+            "Open 1 to 3 small issues for things you'd like help with (or pick existing ones) and label them "
+            "`good first issue`. Say which files are involved, what done looks "
+            "like, how to test it, and who will review.", "label 1 to 3 good first issues")
     else:
         vague = [i for i in gfis if not DONE.search(i.get("body") or "")]
         if vague:
@@ -992,6 +1006,7 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
         add("bounty-on-gfi", "contribute", PASS, "your bounty rules keep good first issues unpaid (cold_start)")
     else:
         add("bounty-on-gfi", "contribute", PASS, "no good first issue carries a bounty label")
+        checks[-1].counted = bool(gfis)  # nothing to check until there are good first issues
 
     # Gate 5: gets an answer
     cutoff = now - timedelta(days=WINDOW_DAYS)
@@ -1030,10 +1045,10 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
             f"{WINDOW_DAYS} days; only the newest 100 were read")
     elif outside:
         extra = f"; {within} waiting, within your promise" if within else ""
-        add("waiting", "answer", PASS, f"nobody waiting past your promise ({len(outside)} outside issues/PRs"
-            f"{', all answered' if not within else ''}{extra})")
+        add("waiting", "answer", PASS, f"nobody waiting past your promise ({len(outside)} open issues/PRs from "
+            f"others in the last {WINDOW_DAYS} days{', all answered' if not within else ''}{extra})")
     else:
-        add("waiting", "answer", PASS, f"no outside issues or PRs in the last {WINDOW_DAYS} days")
+        add("waiting", "answer", PASS, f"no open issues or PRs from others in the last {WINDOW_DAYS} days")
 
     outside_merged = sum(1 for p in snap.closed_pulls if p.get("merged_at") and _outside(p))
     notes = []
@@ -1048,18 +1063,26 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
                      "contributors, so their replies may not count. A token from a member fixes that.")
     if snap.items_truncated:
         notes.append("Only the newest 100 open issues and PRs were read.")
+    # Older than the window, still open, never commented on: free to spot, no extra calls.
+    silent = [i for i in snap.items if _outside(i) and not i["comments"] and (_time(i["created_at"]) or now) < cutoff]
+    if silent:
+        listed = ", ".join(f"#{i['number']}" for i in sorted(silent, key=lambda i: i["created_at"])[:5])
+        notes.append(f"{len(silent)} open issue{'s' if len(silent) != 1 else ''}/PR{'s' if len(silent) != 1 else ''}"
+                     f" from others, older than {WINDOW_DAYS} days, never got a comment: {listed}")
     report = Report(repo=snap.repo, default_branch=snap.default_branch,
                     checked_at=checked_at or now.isoformat(timespec="seconds"), promise_hours=promise_hours,
                     promise_is_default=promise_is_default, checks=checks, waiting=waiting, unchecked=unchecked,
                     outside_merged=outside_merged, next=[], calls=snap.calls, rate_remaining=snap.rate_remaining,
                     notes=notes)
-    report.next = next_steps(checks, waiting, promise_hours)
+    report.next = next_steps(checks, waiting, promise_hours, snap.repo)
     return report
 
 
-def next_steps(checks: list[Check], waiting: list[dict], promise_hours: int = DEFAULT_PROMISE_H) -> list[dict]:
+def next_steps(checks: list[Check], waiting: list[dict], promise_hours: int = DEFAULT_PROMISE_H,
+               repo: str = "OWNER/REPO") -> list[dict]:
     """People past the promise (oldest first), then a missing license, then every
-    other ✗ in RANK order. A ? is never a next step."""
+    other ✗ in RANK order. Two or more ✗ that one `--draft` run fixes become one
+    step, where the first of them would be. A ? is never a next step."""
     steps = []
     for w in sorted((w for w in waiting if w["overdue"]), key=lambda w: (w["created_at"], w["number"])):
         kind = "pull request" if w["kind"] == "pr" else "issue"
@@ -1074,11 +1097,26 @@ def next_steps(checks: list[Check], waiting: list[dict], promise_hours: int = DE
                       "why": WHY["waiting"][0], "tag": WHY["waiting"][1], "fix": "", "url": w["url"]})
     failing = {c.id: c for c in checks if c.outcome == FAIL and c.id != "waiting"}
     order = ["license", *RANK, *sorted(set(failing) - set(RANK) - {"license"})]
+    draftable = [c for c in (failing.get(i) for i in order) if c and c.draftable]
+    bundle = len(draftable) >= 2
     for check_id in order:
         c = failing.get(check_id)
-        if c:
-            steps.append({"kind": "check", "id": c.id, "title": c.action or c.id, "detail": c.how,
-                          "why": c.why, "tag": c.tag, "fix": c.fix, "url": ""})
+        if not c:
+            continue
+        if bundle and c.draftable:
+            if c is draftable[0]:
+                steps.append({
+                    "kind": "draft", "id": "draft",
+                    "title": f"write {len(draftable)} starter files with --draft (fixes {len(draftable)} ✗)",
+                    "detail": "; ".join(d.how for d in draftable),
+                    "why": "One run drafts CONTRIBUTING, templates and SECURITY from your repo's own commands; "
+                           "you review and commit them.", "tag": "convention",
+                    "fix": f"uv run linus ready {repo} --draft PATH-TO-YOUR-LOCAL-CLONE, review the files, then "
+                           "git add, commit and push them. Or --pr to get them as a pull request.",
+                    "url": "", "fixes": [d.id for d in draftable]})
+            continue
+        steps.append({"kind": "check", "id": c.id, "title": c.action or c.id, "detail": c.how,
+                      "why": c.why, "tag": c.tag, "fix": c.fix, "url": ""})
     return steps
 
 
@@ -1123,7 +1161,7 @@ def status_lines(state_dir: Path) -> list[str]:
             who = "person" if overdue == 1 else "people"
             parts.append(f"{overdue} {who} waiting past your {promise_text(saved.get('promise_hours', 72))} "
                          "promise")
-        checks = [s for s in report.get("next", []) if s.get("kind") == "check"]
+        checks = [s for s in report.get("next", []) if s.get("kind") in ("check", "draft")]
         if checks:
             parts.append(f"next: {checks[0]['title']}")
         if not parts:
