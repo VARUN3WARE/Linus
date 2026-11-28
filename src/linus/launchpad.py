@@ -1111,7 +1111,7 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
 
 
 def next_steps(checks: list[Check], waiting: list[dict], promise_hours: int = DEFAULT_PROMISE_H,
-               repo: str = "OWNER/REPO") -> list[dict]:
+               repo: str = "OWNER/REPO", drafted: dict | None = None, starter_pr: dict | None = None) -> list[dict]:
     """People past the promise (oldest first), then a missing license, then every
     other ✗ in RANK order. Two or more ✗ that one `--draft` run fixes become one
     step, where the first of them would be. A ? is never a next step."""
@@ -1130,13 +1130,30 @@ def next_steps(checks: list[Check], waiting: list[dict], promise_hours: int = DE
     failing = {c.id: c for c in checks if c.outcome == FAIL and c.id != "waiting"}
     order = ["license", *RANK, *sorted(set(failing) - set(RANK) - {"license"})]
     draftable = [c for c in (failing.get(i) for i in order) if c and c.draftable]
-    bundle = len(draftable) >= 2
+    bundle = len(draftable) >= 2 or bool(draftable and (drafted or starter_pr))
     for check_id in order:
         c = failing.get(check_id)
         if not c:
             continue
         if bundle and c.draftable:
-            if c is draftable[0]:
+            if c is draftable[0] and starter_pr:
+                steps.append({"kind": "draft", "id": "draft", "title": "merge your starter-files pull request",
+                              "detail": f"opened {str(starter_pr.get('at', ''))[:10]}; "
+                                        + "; ".join(d.how for d in draftable),
+                              "why": "Contributors see the files once they're on your default branch.",
+                              "tag": "convention", "fix": "Review it, fill in any TODO(you) lines, then merge it.",
+                              "url": starter_pr.get("url", ""), "fixes": [d.id for d in draftable]})
+            elif c is draftable[0] and drafted:
+                files = drafted.get("files") or []
+                steps.append({
+                    "kind": "draft", "id": "draft",
+                    "title": f"push the {len(files)} starter files you drafted on {str(drafted.get('at', ''))[:10]}",
+                    "detail": "GitHub doesn't have them yet: " + "; ".join(d.how for d in draftable),
+                    "why": "Contributors see the files once they're on your default branch.", "tag": "convention",
+                    "fix": f"cd {drafted.get('dir', '.')} && git add {' '.join(files)} && "
+                           'git commit -m "Add starter files" && git push',
+                    "url": "", "fixes": [d.id for d in draftable]})
+            elif c is draftable[0]:
                 steps.append({
                     "kind": "draft", "id": "draft",
                     "title": f"write {len(draftable)} starter files with --draft (fixes {len(draftable)} ✗)",
@@ -1152,6 +1169,41 @@ def next_steps(checks: list[Check], waiting: list[dict], promise_hours: int = DE
     return steps
 
 
+# -- since the last check ----------------------------------------------------------------------
+
+NAMES = {"description": "repo description", "topics": "topics", "readme": "README", "readme-intro": "README opening",
+         "readme-install": "install section", "readme-usage": "usage example", "readme-links": "README links",
+         "readme-size": "README size", "license": "license", "test-command": "test command", "ci": "CI",
+         "release": "release", "verify": "verified test run", "contributing": "CONTRIBUTING",
+         "ai-policy": "AI policy", "templates": "issue/PR templates", "security": "security reporting",
+         "placeholders": "placeholder text", "good-first-issues": "good first issues",
+         "bounty-on-gfi": "bounty on good first issues", "waiting": "replies"}
+
+
+def compare(previous: dict | None, report: Report) -> dict | None:
+    """What changed since the last saved check: fixed (✗ to ✓) and new to do (✓ or ? to ✗).
+    None on a first check."""
+    if not previous:
+        return None
+    old = {c["id"]: c["outcome"] for c in (previous.get("report") or {}).get("checks", [])}
+    fixed = [c.id for c in report.checks if old.get(c.id) == FAIL and c.outcome == PASS]
+    new = [c.id for c in report.checks if c.id in old and old[c.id] != FAIL and c.outcome == FAIL]
+    return {"checked_at": previous.get("checked_at"), "fixed": fixed, "new": new}
+
+
+def since_line(since: dict, report: Report) -> str:
+    when = str(since.get("checked_at") or "")[:16].replace("T", " ")
+    if not since["fixed"] and not since["new"]:
+        return f"No change since your last check ({when[:10]})."
+    parts = []
+    if since["fixed"]:
+        parts.append("fixed " + ", ".join(NAMES.get(i, i) for i in since["fixed"]))
+    if since["new"]:
+        news = [report.check(i).how if i == "waiting" else NAMES.get(i, i) for i in since["new"]]
+        parts.append("new to do: " + ", ".join(news))
+    return f"Since your last check ({when} UTC): " + " · ".join(parts)
+
+
 # -- persistence -------------------------------------------------------------------------------
 
 def ready_path(state_dir: Path, repo: str) -> Path:
@@ -1160,14 +1212,18 @@ def ready_path(state_dir: Path, repo: str) -> Path:
     return repos.home(state_dir, repo) / "ready.json"
 
 
-def save(state_dir: Path, report: Report) -> Path:
-    """Keep the latest check; never touches repo.json (that marks a repo set up for bounties)."""
+def save(state_dir: Path, report: Report, drafted: dict | None = None, starter_pr: dict | None = None) -> Path:
+    """Keep the latest check; never touches repo.json (that marks a repo set up for bounties).
+    `drafted` and `starter_pr` remember starter files waiting to be pushed or merged."""
     path = ready_path(state_dir, report.repo)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"repo": report.repo, "checked_at": report.checked_at,
-                                "promise_hours": report.promise_hours,
-                                "promise_is_default": report.promise_is_default,
-                                "report": report.to_json()}, indent=2, sort_keys=True))
+    record = {"repo": report.repo, "checked_at": report.checked_at, "promise_hours": report.promise_hours,
+              "promise_is_default": report.promise_is_default, "report": report.to_json()}
+    if drafted:
+        record["drafted"] = drafted
+    if starter_pr:
+        record["starter_pr"] = starter_pr
+    path.write_text(json.dumps(record, indent=2, sort_keys=True))
     return path
 
 

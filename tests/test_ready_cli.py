@@ -544,3 +544,48 @@ def test_day_zero_bundles_the_draftable_fixes(monkeypatch, tmp_path, fake_github
     assert not {s["id"] for s in data["next"]} & set(draft["fixes"])
     verify = next(c for c in data["checks"] if c["id"] == "verify")
     assert verify["counted"] is False and data["gates"]["run"]["unknown"] == 0
+
+
+# -- round 2: the re-run loop ----------------------------------------------------------------------
+
+def test_draft_then_push_then_fixed(monkeypatch, tmp_path, fake_github):
+    repo = fresh_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+
+    first = run("acme/widgets")
+    assert "Since your last check" not in first.flat and "No change since" not in first.flat
+
+    clone = tmp_path / "widgets"
+    drafted = json.loads(run("acme/widgets", "--draft", str(clone), "--json").output)
+    step = next(s for s in drafted["next"] if s["kind"] == "draft")
+    count = len(drafted["drafts"]["written"])
+    assert step["title"].startswith(f"push the {count} starter files") and "git push" in step["fix"]
+
+    again = json.loads(run("acme/widgets", "--json").output)
+    step = next(s for s in again["next"] if s["kind"] == "draft")
+    assert step["title"].startswith("push the") and str(clone) in step["fix"]
+    assert again["since_last"]["drafted_not_pushed"] is True
+
+    for path in ("CONTRIBUTING.md", "SECURITY.md", ".github/pull_request_template.md",
+                 ".github/ISSUE_TEMPLATE/bug_report.md"):
+        repo["files"][path] = (clone / path).read_text()  # the maintainer pushed them
+    pushed = run("acme/widgets")
+    assert "Since your last check" in pushed.flat and "fixed CONTRIBUTING" in pushed.flat
+    saved = json.loads((tmp_path / "state" / "repos" / "acme__widgets" / "ready.json").read_text())
+    assert "drafted" not in saved
+
+
+def test_after_pr_the_step_is_to_merge_it(monkeypatch, tmp_path, fake_github):
+    fresh_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+    run("acme/widgets", "--pr")
+    data = json.loads(run("acme/widgets", "--json").output)
+    step = next(s for s in data["next"] if s["kind"] == "draft")
+    assert step["title"] == "merge your starter-files pull request" and "/issues/" in step["url"]
+
+
+def test_no_change_since_last_check(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+    run("acme/widgets")
+    assert "No change since your last check" in run("acme/widgets").flat

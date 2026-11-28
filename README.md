@@ -102,6 +102,12 @@ Then: reply to @sam on #25 "Fix parse_duration to support seconds" · add a lice
 - **Day 0 is one step, not ten.** When two or more ✗ come from missing
   starter files, the next step is a single `--draft` (or `--pr`) run that
   fixes them all.
+- **Re-runs show progress.** Each run after the first says what changed since
+  the last check ("fixed CONTRIBUTING, issue/PR templates · new to do: 1
+  person waiting past your promise"). If you drafted starter files but GitHub
+  doesn't have them yet, the step becomes "push the N starter files you
+  drafted", with the git commands. After `--pr`, it becomes "merge your
+  starter-files pull request".
 - **Five gates, 21 checks:** description and topics; a README with an opening,
   install and usage blocks, working links and a size GitHub will render; an
   OSI-approved license; a test command (Python, JavaScript/TypeScript, Rust

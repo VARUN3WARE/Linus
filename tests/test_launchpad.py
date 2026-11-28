@@ -593,3 +593,13 @@ def test_drafts_include_a_good_first_issue_template():
     template = rendered[".github/ISSUE_TEMPLATE/good_first_issue.md"]
     assert "labels: good first issue" in template and "## Done when" in template
     assert "Comment on the issue before you start" in rendered["CONTRIBUTING.md"]
+
+
+def test_compare_reports_fixed_and_new():
+    before = assess(bare(), now=NOW)
+    saved = {"checked_at": "2026-11-28T10:00:00+00:00", "report": before.to_json()}
+    after = assess(bare(description="Terminal widgets", license_spdx="MIT"), now=NOW)
+    since = launchpad.compare(saved, after)
+    assert set(since["fixed"]) == {"description", "license"} and since["new"] == []
+    assert launchpad.since_line(since, after).startswith("Since your last check (2026-11-28 10:00 UTC): fixed")
+    assert launchpad.compare(None, after) is None

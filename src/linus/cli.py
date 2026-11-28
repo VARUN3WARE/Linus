@@ -867,13 +867,15 @@ def _promise(settings: Settings, repo: str, given: str | None) -> tuple[int, boo
     return launchpad.DEFAULT_PROMISE_H, True
 
 
-def _print_ready(rep: launchpad.Report, all_: bool, footer: list[str]) -> None:
+def _print_ready(rep: launchpad.Report, all_: bool, footer: list[str], since: str = "") -> None:
     when = rep.checked_at[:16].replace("T", " ")
     promise = launchpad.promise_text(rep.promise_hours)
     default = " (a default; set yours with --promise)" if rep.promise_is_default else ""
     console.print(f"[bold]{escape(rep.repo)}[/] · {escape(rep.default_branch)} · checked {when} UTC · "
                   f"you aim to reply within {promise}{default}")
     console.print("[dim]✓ done · ✗ to do · ? couldn't check[/]")
+    if since:
+        console.print(escape(since))
     console.print()
     counts = rep.gates()
     colors = {"pass": "green", "fail": "red", "unknown": "yellow"}
@@ -989,7 +991,8 @@ def ready(
                 footer.append(f"Model readings: {asked} from JEV, shown as notes; they never change a check.")
         except Exception as exc:  # noqa: BLE001 - a reading is optional, never fatal
             footer.append(f"Model readings failed: {escape(str(exc))[:160]}")
-    launchpad.save(settings.state_dir, rep)
+    previous = launchpad.load(settings.state_dir, snap.repo)
+    since = launchpad.compare(previous, rep)
     written: list[str] = []
     skipped: list[str] = []
     if draft is not None:
@@ -1000,8 +1003,29 @@ def ready(
             opened = drafts.open_pull_request(_write_client(settings), snap, drafts.render(snap, rep))
         except (drafts.PullRequestError, GitHubError) as exc:
             pr_error = str(exc)
+    # Starter files drafted or opened as a PR, remembered until GitHub has them.
+    today = now.isoformat(timespec="seconds")
+    drafted = (previous or {}).get("drafted")
+    starter_pr = (previous or {}).get("starter_pr")
+    pushed_before = bool(drafted)
+    if written:
+        drafted = {"dir": str(draft.resolve()), "files": written, "at": today}
+    if opened and opened.get("url"):
+        starter_pr = {"url": opened["url"], "at": today}
+    if not any(c.draftable and c.outcome == launchpad.FAIL for c in rep.checks):
+        drafted = starter_pr = None
+    if drafted or starter_pr:
+        rep.next = launchpad.next_steps(rep.checks, rep.waiting, rep.promise_hours, snap.repo, drafted, starter_pr)
+    drafted_not_pushed = bool(drafted and pushed_before and not written)
+    if drafted_not_pushed:
+        rep.notes.append(f"{snap.default_branch} doesn't have the starter files you drafted on "
+                         f"{drafted['at'][:10]} yet.")
+    launchpad.save(settings.state_dir, rep, drafted, starter_pr)
+    if since is not None:
+        since["drafted_not_pushed"] = drafted_not_pushed
     if as_json:
         data = rep.to_json()
+        data["since_last"] = since
         if draft is not None:
             data["drafts"] = {"dir": str(draft), "written": written, "skipped": skipped}
         if pr:
@@ -1019,7 +1043,8 @@ def ready(
                   + ("" if gh.authenticated else " No GITHUB_TOKEN: a read-only token raises the limit to 5,000."))
     if draft is None:
         footer.insert(0, "More: --all · starter files to review: --draft DIR")
-    _print_ready(rep, all_, [escape(line) for line in footer])
+    _print_ready(rep, all_, [escape(line) for line in footer],
+                 launchpad.since_line(since, rep) if since is not None else "")
     if draft is not None:
         console.print()
         if written:
