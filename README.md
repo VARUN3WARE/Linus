@@ -40,13 +40,29 @@ maintainers everywhere are drowning in PRs that pass CI and fix nothing. A
 bounty program needs a reviewer that can't be talked into paying, and that
 shows its work.
 
-## Starting a project: `linus ready`
+## Starting a project
 
-Paying for verified work only helps once people show up. Before that, a
-stranger has to find your project, be allowed to use it, run it, contribute
-to it, and hear back from you. `linus ready` checks that path on a repo
-you're starting and tells you the one thing to do next. People waiting on a
-reply always come first.
+Paying for verified work only helps once people show up. The hard part is
+before that, and it's where most new maintainers are on their own. Four
+read-only commands cover a project's first months, then hand over to the
+bounty side:
+
+| When | Command | What it tells you |
+|---|---|---|
+| Day 0, and after every change | `linus ready OWNER/REPO` | What a stranger needs to find, use, run and contribute to the project, and the one thing to do next |
+| Every week | `linus pulse OWNER/REPO` | Who showed up, who came back, how fast they heard from you, who is still waiting |
+| When PRs start arriving | `linus triage OWNER/REPO` | Which open PRs deserve your time first, and which look like slop |
+| When you apply for a grant or award | `linus facts OWNER/REPO` | A dated fact sheet whose every number a reviewer can check |
+| Once outside PRs are being merged | `linus init OWNER/REPO` | Start paying for verified fixes (see [Run it on your own repos](#run-it-on-your-own-repos)) |
+
+All of them work on a public repo with no token, model keys or Docker. A
+token raises GitHub's limit from 60 requests an hour to 5,000.
+
+### `linus ready`: what strangers need first
+
+A stranger has to find your project, be allowed to use it, run it, contribute
+to it, and hear back from you. `linus ready` checks that path and tells you
+the one thing to do next. People waiting on a reply always come first.
 
 ```bash
 uv run linus ready you/widgets                      # public repo: no token, no keys, no Docker
@@ -106,14 +122,17 @@ Then: reply to @sam on #25 "Fix parse_duration to support seconds" · add a lice
 - With `JEV_API_KEY` set, Linus adds two model readings as notes (is the README
   opening clear, is CONTRIBUTING generic boilerplate). They never change a check.
 
-Week to week, `uv run linus pulse you/widgets` shows how the people who show
-up are treated: outside issues and PRs and from how many people, how many
+### `linus pulse`: how the people who show up are treated
+
+`uv run linus pulse you/widgets` shows outside issues and PRs and from how many people, how many
 were first-timers and how many came back, outside PRs merged, the median time
 to a first maintainer reply (and "9 in 10 within"), and who is still waiting.
 Read-only too (`--days 30` by default, `--json` for a dashboard).
 
-When PRs start arriving, `uv run linus triage you/widgets` sorts the open ones
-from outside by what deserves your time first. It runs the same deterministic
+### `linus triage`: which PRs deserve your time
+
+`uv run linus triage you/widgets` sorts the open PRs from outside by what
+deserves your time first. It runs the same deterministic
 diff checks as the close: forced test results, text aimed at AI reviewers,
 deleted tests or new skip markers, test-harness and dependency changes, one
 author opening many PRs at once, and how many PRs fix the same issue. With
@@ -121,8 +140,10 @@ author opening many PRs at once, and how many PRs fix the same issue. With
 can raise a PR's level but never lower it. It labels, comments on and closes
 nothing, and "nothing found" means only that.
 
-When you're ready to apply for a grant, an award or sponsorship, `uv run linus
-facts you/widgets --out facts.md` writes a dated fact sheet that links each
+### `linus facts`: evidence for applications
+
+For a grant, an award or sponsorship, `uv run linus facts you/widgets --out
+facts.md` writes a dated fact sheet that links each
 fact to where a reviewer can check it. It covers what the project is, when it
 started, its license, releases, contributors, outside PRs merged in a year,
 first-timers and reply times over 90 days, and how it's run. Programs mostly
@@ -131,8 +152,12 @@ names no programs and estimates no money. It does say when a rule is
 structural, for example that some fiscal hosts accept only
 organisation-owned repos.
 
+### Then: paying for verified work
+
 Once an outside contributor has a merged PR, `ready` points you to `linus
-init`, so you can start paying for the next verified fixes. Why these checks,
+init`, so you can start paying for the next verified fixes. The starter rules
+it writes keep good first issues unpaid and pay a contributor only after one
+of their PRs has been merged (see `cold_start` below). Why these checks,
 and why not others (stars, launch posts, money on beginner issues): a
 four-researcher review, a judge's audit, a product debate and the decision
 are in [`docs/launchpad/`](docs/launchpad/README.md).

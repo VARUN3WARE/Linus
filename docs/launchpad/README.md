@@ -21,7 +21,7 @@ wrote.
 One read-only command, `linus ready OWNER/REPO`. It follows the path a stranger
 takes through a repo (find it, be allowed to use it, run it, contribute, get an
 answer) and grades nothing. It leads with one next step, and people waiting on
-a reply always come first. See the [README](../../README.md#starting-a-project-linus-ready).
+a reply always come first. See the [README](../../README.md#starting-a-project).
 
 Decisions worth knowing before changing it:
 
@@ -38,6 +38,28 @@ Decisions worth knowing before changing it:
   templates the maintainer reviews and commits under their own name.
 - **Copy is tested.** `tests/test_launchpad.py::test_copy_is_honest` fails if any
   check, fix or draft mentions stars, virality, popularity or a percentage.
+
+## Roadmap status
+
+The CEO's plan had one command tonight and a 30/60/90-day roadmap. What exists
+now, measured against it:
+
+| Plan | Item | Status |
+|---|---|---|
+| Tonight | `linus ready` with `--promise`, `--all`, `--json`, `--draft`, status/init links | Built |
+| Tonight (stretch) | `--verify`: tests on a clean checkout in the sandbox | Built; tested with a mocked sandbox only |
+| Tonight (cut first) | JEV readings as notes | Built; untested live (no key on the build machine) |
+| 30 days | Dogfood on 10 to 15 young Python repos | 21 repos; see [`evals/READY_DOGFOOD.md`](../../evals/READY_DOGFOOD.md) |
+| 30 days | `ready --pr`: drafts as a branch and a draft PR, behind a flag | Built |
+| 30 days | Cold-start defaults in the starter rules, enforced in `close` | Built (`cold_start:` in bounty.yml) |
+| 30 days | README quickstart blocks run in a networked install sandbox | Not built: a security decision, not a night's work |
+| 30 days | Readiness receipt that `linus receipt` re-runs | Not built |
+| 60 days | Read-only triage applying the slop checks as recommendations | Built (`linus triage`) |
+| 60 days | Weekly pulse: first-timers, returning, p50/p90 first reply | Built (`linus pulse`) |
+| 60 days | Good-first-issue scoring and drafted candidates | Not built (model-written text; needs a key to test) |
+| 60 days | Release nudge, contributor credits from the ledger | Not built |
+| 90 days | Funding evidence packet | Built as `linus facts`, without a program list (programs change; it names none) |
+| 90 days | Launch channel checks, Scorecard, org vs personal guidance, JS/Rust tests | Org vs personal is a note in `facts`; the rest is not built |
 
 ## Changes from the spec, found by running it
 
