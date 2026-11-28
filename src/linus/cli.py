@@ -922,10 +922,11 @@ def ready(
     draft: Path = typer.Option(None, "--draft", metavar="DIR",
                                help="Write starter files the repo is missing (CONTRIBUTING, templates, "
                                "SECURITY) into DIR for you to review and commit. Never overwrites."),
-    verify: bool = typer.Option(False, "--verify", help="Run the tests on a clean checkout in the sandbox "
-                                "(needs Docker and `make setup`)."),
-    pr: bool = typer.Option(False, "--pr", help="Open a draft pull request with the starter files the repo is "
-                            "missing, on a new branch, with your GITHUB_TOKEN (the only option that writes)."),
+    verify: bool = typer.Option(False, "--verify", help="Run a pytest suite on a clean checkout in the sandbox "
+                                "(Python only; needs Docker and `make setup`)."),
+    pr: bool = typer.Option(False, "--pr", help="Open a pull request (a draft where GitHub allows) with the starter "
+                            "files the repo is missing, on a new linus/starter-files branch, with your GITHUB_TOKEN. "
+                            "The only option that writes to GitHub."),
 ) -> None:
     """What a stranger needs to find, use, run and contribute to your project, and who is waiting on you.
 
@@ -1041,7 +1042,7 @@ def pulse_cmd(
     days: int = typer.Option(30, "--days", min=1, max=365, help="How far back to look."),
     as_json: bool = typer.Option(False, "--json", help="Print the numbers as JSON only."),
 ) -> None:
-    """How the people who show up are treated: first-timers, who came back, merged PRs, time to a reply.
+    """How the people who show up are treated: who has merged work here yet, merged PRs, time to a first reply.
 
     Read-only: GET requests only, nothing posted."""
     settings = load_settings()

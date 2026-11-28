@@ -8,7 +8,8 @@ bot, never the author). Waiting times are reported as a median and as "9 in
 10 answered within", over answered items only; the ones still waiting are
 counted separately with their ages, never averaged away.
 
-Read-only: GET requests only, inside the same call ceiling as `linus ready`.
+Read-only: GET requests only; reply lookups stop at 120 calls with a token, 40
+without (GitHub allows 60 an hour without one).
 """
 
 import math

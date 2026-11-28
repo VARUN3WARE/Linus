@@ -822,7 +822,12 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
         add("test-command", "run", FAIL, "no tests found", NO_TESTS_FIX[eco], "add tests and a test command")
 
     all_workflows = [p for p in snap.paths if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", p)]
-    ci_fix = "Review the tests.yml from `--draft DIR`, or use GitHub's Actions → Python application starter."
+    ci_fix = {
+        "python": "Review the tests.yml from `--draft DIR`, or use GitHub's Actions → Python application starter.",
+        "node": "Add a workflow that runs your test script on every PR: GitHub's Actions → Node.js starter does.",
+        "rust": "Add a workflow that runs `cargo test` on every PR: GitHub's Actions → Rust starter does.",
+        "go": "Add a workflow that runs `go test ./...` on every PR: GitHub's Actions → Go starter does.",
+    }.get(ecosystem(snap) or "", "Add a workflow (Actions tab) that runs your tests on every pull request.")
     unread = [p for p in all_workflows if p not in snap.workflows]
     ci = testcmd.detect([], {}, snap.workflows, ecosystem(snap)) if snap.workflows else None
     if tree_gap:

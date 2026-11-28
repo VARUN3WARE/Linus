@@ -33,9 +33,11 @@ Decisions worth knowing before changing it:
   the newcomer most at risk of leaving.
 - **No money on good first issues.** Paid beginner issues now attract races of
   AI-generated PRs (Hacktoberfest stopped counting PRs and curl ended its bug
-  bounty in 2026). `ready` flags a `bounty` label on a good first issue.
-- **No model-written files, no license text, no posting.** Drafts are filled
-  templates the maintainer reviews and commits under their own name.
+  bounty in 2026). `ready` flags a `bounty` label on a good first issue,
+  unless the repo's rules already keep good first issues unpaid (`cold_start`).
+- **No model-written files, no license text, no posting for you.** Drafts are
+  filled templates the maintainer reviews and commits under their own name;
+  `--pr` opens a pull request only when asked, with the maintainer's token.
 - **Copy is tested.** `tests/test_launchpad.py::test_copy_is_honest` fails if any
   check, fix or draft mentions stars, virality, popularity or a percentage.
 
@@ -49,7 +51,7 @@ now, measured against it:
 | Tonight | `linus ready` with `--promise`, `--all`, `--json`, `--draft`, status/init links | Built |
 | Tonight (stretch) | `--verify`: tests on a clean checkout in the sandbox | Built; tested with a mocked sandbox only |
 | Tonight (cut first) | JEV readings as notes | Built; untested live (no key on the build machine) |
-| 30 days | Dogfood on 10 to 15 young Python repos | 21 repos; see [`evals/READY_DOGFOOD.md`](../../evals/READY_DOGFOOD.md) |
+| 30 days | Dogfood on 10 to 15 young Python repos | 33 repos (12 young, 21 established; 12 not Python); see [`evals/READY_DOGFOOD.md`](../../evals/READY_DOGFOOD.md) |
 | 30 days | `ready --pr`: drafts as a branch and a draft PR, behind a flag | Built |
 | 30 days | Cold-start defaults in the starter rules, enforced in `close` | Built (`cold_start:` in bounty.yml) |
 | 30 days | README quickstart blocks run in a networked install sandbox | Not built: a security decision, not a night's work |
@@ -57,9 +59,11 @@ now, measured against it:
 | 60 days | Read-only triage applying the slop checks as recommendations | Built (`linus triage`) |
 | 60 days | Weekly pulse: first-timers, returning, p50/p90 first reply | Built (`linus pulse`) |
 | 60 days | Good-first-issue scoring and drafted candidates | Not built (model-written text; needs a key to test) |
-| 60 days | Release nudge, contributor credits from the ledger | Not built |
+| 60 days | Release nudge | Built: commits since the last release, a note when work sits unreleased |
+| 60 days | Contributor credits from the ledger | Not built |
 | 90 days | Funding evidence packet | Built as `linus facts`, without a program list (programs change; it names none) |
-| 90 days | Launch channel checks, Scorecard, org vs personal guidance, JS/Rust tests | Org vs personal is a note in `facts`; the rest is not built |
+| 90 days | JS/TS, Rust and Go test detection | Built in `ready` (`--verify` stays pytest-only) |
+| 90 days | Launch channel checks, Scorecard, org vs personal guidance | Org vs personal is a note in `facts`; the rest is not built |
 
 ## Changes from the spec, found by running it
 

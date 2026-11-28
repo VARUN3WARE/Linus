@@ -554,3 +554,9 @@ def test_unreleased_work_gets_a_nudge_never_a_failure():
 def test_a_fresh_github_readme_gets_a_fix_that_builds_on_its_title():
     check = assess(healthy(readme_text="# widgets\n"), now=NOW).check("readme-intro")
     assert check.outcome == FAIL and check.fix.startswith("Under `# widgets`, add:")
+
+
+def test_the_ci_fix_fits_the_ecosystem():
+    ts = bare(language="TypeScript", paths=["package.json", "src/a.ts"])
+    fix = assess(ts, now=NOW).check("ci").fix
+    assert "Node.js" in fix and "tests.yml" not in fix

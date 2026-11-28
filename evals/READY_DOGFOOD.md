@@ -3,7 +3,9 @@
 The CEO's ship gate for `linus ready` (see
 [`docs/launchpad/ceo-decision.md`](../docs/launchpad/ceo-decision.md)) was **no
 false ✗ on well-run repos**, within the call budget, in under 30 seconds. We ran
-it on 21 public repos with a read-only token:
+it in two stages with a read-only token. The first stage used 21 public
+Python repos; round 3 below adds 12 JavaScript/TypeScript, Rust and Go repos,
+for 33 in all:
 
 - **12 young Python repos.** Created May to November 2026, 15 to 400 stars, from
   GitHub search. They're named here only as A to L: this page is about Linus's
@@ -42,7 +44,8 @@ test each, including:
 - empty repos (GitHub answers 409);
 - truncated trees;
 - more than 100 recent open items;
-- a hard cap on calls that counts retries.
+- a call limit on the reply lookups that counts retries (the 20 or so fixed reads
+  before them aren't capped).
 
 ## Round 2: after the fixes
 
@@ -113,7 +116,8 @@ is true by the check's definition:
 ## What this doesn't show
 
 - The young repos' ✗ weren't audited one by one, so their false ✗ rate is unmeasured.
-- 21 repos is a small sample, and all are Python.
+- 33 repos is a small sample (21 Python, 12 others), and the young repos' ✗
+  weren't audited one by one.
 - Organisation members whose membership is private look like outside contributors
   to anyone outside the organisation. This run used a token from outside every
   organisation, so some "waiting" items on org repos could have hidden member
