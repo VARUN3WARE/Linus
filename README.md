@@ -40,6 +40,71 @@ maintainers everywhere are drowning in PRs that pass CI and fix nothing. A
 bounty program needs a reviewer that can't be talked into paying, and that
 shows its work.
 
+## Starting a project: `linus ready`
+
+Paying for verified work only helps once people show up. Before that, a
+stranger has to find your project, be allowed to use it, run it, contribute
+to it, and hear back from you. `linus ready` checks that path on a repo
+you're starting and tells you the one thing to do next. People waiting on a
+reply always come first.
+
+```bash
+uv run linus ready you/widgets                      # public repo: no token, no keys, no Docker
+uv run linus ready you/widgets --promise 2d         # your reply promise (saved; default 72h)
+uv run linus ready you/widgets --draft ../widgets   # starter files to review and commit yourself
+uv run linus ready you/widgets --all                # every check, with how Linus knows
+```
+
+```text
+you/widgets · main · checked 2026-11-29 09:02 UTC · reply promise: 3 days (default; set yours with --promise)
+
+ Find it             ✓ 5  ✗ 3
+ Allowed to use it   ✗ 1
+ Can run it          ✓ 1  ✗ 2  ? 1
+ Can contribute      ✓ 1  ✗ 5  ? 1
+ Gets an answer      ✗ 2 people waiting past your promise
+
+Next: reply to @newdev on #23 "fix: correct edge cases in chunk and slugify"
+  Opened 9 days ago, their first pull request here, no reply from a maintainer yet (your promise: 3 days).
+  Why: Newcomers who hear back from a maintainer are more likely to come back; only about 4 in 10
+  contributors whose PR stalled return. [studies]
+
+Then: reply to @sam on #25 "Fix parse_duration to support seconds" · add a license (license)
+```
+
+- **Three outcomes, no score.** Each check is ✓ (with how Linus knows), ✗
+  (with one concrete fix) or ? (Linus couldn't tell, and says why). A ? is
+  never counted as a failure, and there is no grade or percentage anywhere.
+- **Five gates, 21 checks:** description and topics; README opening, install
+  and usage blocks, links and size; an OSI license; a test command, CI that
+  runs it, a release; CONTRIBUTING that shows the real test command, a stated
+  AI policy, issue and PR templates, a private way to report security holes,
+  no `[INSERT CONTACT METHOD]` left in policy files, good first issues that
+  say what done means (and carry no bounty); and outside issues and PRs with
+  no reply from a maintainer, owner or collaborator (a stranger's "+1"
+  doesn't count). Files in your account's `OWNER/.github` repo count, because
+  GitHub shows them on every repo.
+- **Read-only.** GET requests only (at most 35 with a token, 25 without),
+  nothing posted, nothing committed. It writes one file,
+  `.linus/repos/<repo>/ready.json`, which `linus status` reads.
+- **`--draft DIR`** fills short starter files (CONTRIBUTING with your real
+  test and install commands, issue and PR templates, SECURITY, a tests
+  workflow) from what it read. It never overwrites, refuses a clone of a
+  different repo, and never commits: you review them and commit them under
+  your name. It doesn't write a LICENSE or code of conduct (use GitHub's
+  license picker, which fills in your name and year).
+- **`--verify`** runs the test suite on a clean checkout of the default branch
+  in Linus's sandbox, with no network (needs Docker and `make setup`; repos
+  with dependencies need `linus init` first).
+- With `JEV_API_KEY` set, Linus adds two model readings as notes (is the README
+  opening clear, is CONTRIBUTING generic boilerplate). They never change a check.
+
+Once an outside contributor has a merged PR, `ready` points you to `linus
+init`, so you can start paying for the next verified fixes. Why these checks,
+and why not others (stars, launch posts, money on beginner issues): a
+four-researcher review, a judge's audit, a product debate and the decision
+are in [`docs/launchpad/`](docs/launchpad/README.md).
+
 ## Run it on your own repos
 
 For a maintainer or a startup that funds its open-source repos: put a monthly
@@ -245,6 +310,7 @@ Every command runs through `uv run` (or activate `.venv` first):
 
 | Command | What it does |
 |---|---|
+| `uv run linus ready OWNER/REPO` | Starting out: what strangers need to find, use, run and contribute to the repo, and who is waiting on you (read-only) |
 | `uv run linus init OWNER/REPO` | Sets a repo up: token access, labels, starter rules, a sandbox with its dependencies |
 | `uv run linus status` | Every repo's latest month, and what needs you (approvals, flagged PRs, unfinished closes) |
 | `uv run linus payouts --csv FILE` | Approved payouts for whoever sends the money |

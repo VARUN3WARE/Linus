@@ -1,0 +1,342 @@
+"""`linus ready` end to end against the in-memory GitHub: read-only, bounded, honest."""
+
+import json
+import re
+import subprocess
+from datetime import datetime, timedelta, timezone
+
+from typer.testing import CliRunner
+
+from linus import cli, drafts, launchpad, sandbox
+from linus.launchpad import FAIL
+
+README = """# widgets
+
+widgets is a small Python library for drawing widgets in the terminal, for people writing CLIs.
+
+## Installation
+
+```bash
+pip install widgets
+```
+
+## Usage
+
+```python
+from widgets import box
+```
+"""
+
+PYPROJECT = '[project]\nname = "widgets"\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'
+
+
+def ago(days: float) -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def healthy_repo(fake) -> dict:
+    repo = fake.add_repo("acme/widgets")
+    repo |= {"description": "Terminal widgets", "topics": ["python"],
+             "license": {"spdx_id": "MIT", "name": "MIT License"}, "readme": ("README.md", README),
+             "releases": [{"tag_name": "v0.2.0", "published_at": ago(10)}]}
+    repo["files"] |= {
+        "README.md": README, "LICENSE": "MIT", "pyproject.toml": PYPROJECT, "widgets/__init__.py": "",
+        "tests/test_widgets.py": "", "CONTRIBUTING.md": "## Tests\n\n    pytest\n\n## Using AI tools\nok\n",
+        "SECURITY.md": "Mail sec@acme.dev", ".github/ISSUE_TEMPLATE/bug.md": "bug",
+        ".github/pull_request_template.md": "pr",
+        ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n      - run: pytest -q\n",
+    }
+    fake.add_issue("acme/widgets", "Add a border", "acme", "OWNER", labels=("good first issue",),
+                   body="- [ ] double border", created_at=ago(30))
+    return repo
+
+
+def fresh_repo(fake) -> dict:
+    repo = fake.add_repo("acme/widgets")
+    repo["files"] |= {"widgets/core.py": "", "tests/test_core.py": "", "pyproject.toml": PYPROJECT}
+    return repo
+
+
+def env(monkeypatch, tmp_path, fake, token="tok"):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LINUS_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("GITHUB_TOKEN", token)
+    monkeypatch.delenv("JEV_API_KEY", raising=False)
+    monkeypatch.setattr(cli, "_ready_client", lambda settings: fake.client(token))
+
+
+def run(*args):
+    result = CliRunner().invoke(cli.app, ["ready", *args])
+    result.flat = " ".join(result.output.split())  # rich wraps at 80 columns under CliRunner
+    return result
+
+
+def test_healthy_repo_is_read_only_and_bounded(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+
+    result = run("acme/widgets")
+
+    assert result.exit_code == 0, result.output
+    assert {r.method for r in fake_github.requests} == {"GET"}
+    assert len(fake_github.requests) <= 35
+    assert "Nothing to fix" in result.flat
+    written = [p.relative_to(tmp_path / "state").as_posix() for p in (tmp_path / "state").rglob("*") if p.is_file()]
+    assert written == ["repos/acme__widgets/ready.json"]
+
+
+def test_without_a_token_the_reply_checks_are_capped(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    for n in range(15):
+        item = fake_github.add_issue("acme/widgets", f"question {n}", f"user{n}", created_at=ago(5))
+        fake_github.add_comment("acme/widgets", item["number"], "acme", "OWNER")
+    env(monkeypatch, tmp_path, fake_github, token="")
+
+    result = run("acme/widgets")
+
+    assert result.exit_code == 0, result.output
+    assert len(fake_github.requests) <= 25
+    assert re.search(r"\b\d+ more not checked \(add a GITHUB_TOKEN", result.flat), result.flat
+
+
+def test_no_keys_no_docker_still_works(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+
+    def boom(*a, **k):
+        raise AssertionError("must not be called")
+
+    monkeypatch.setattr(cli, "Jev", boom)
+    monkeypatch.setattr(sandbox, "pytest", boom)
+    monkeypatch.setattr(sandbox, "image_id", boom)
+
+    result = run("acme/widgets")
+    assert result.exit_code == 0, result.output
+    assert "Model readings skipped (no JEV_API_KEY)" in result.flat
+
+
+def test_bad_input_and_missing_repo(monkeypatch, tmp_path, fake_github):
+    env(monkeypatch, tmp_path, fake_github)
+    missing = run("acme/nope")
+    assert missing.exit_code == 1 and "Can't open" in missing.flat
+    assert run("acme/widgets", "--promise", "9x").exit_code == 2
+    assert run("not-a-repo").exit_code == 2
+
+
+def test_json_output(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+
+    result = run("acme/widgets", "--json")
+
+    data = json.loads(result.output)
+    for key in ("repo", "default_branch", "checked_at", "promise_hours", "promise_is_default", "gates", "checks",
+                "waiting", "unchecked", "outside_merged", "next", "calls", "rate_remaining", "verify"):
+        assert key in data, key
+    assert data["gates"]["use"] == {"pass": 1, "fail": 0, "unknown": 0}
+
+
+def test_the_promise_is_saved(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+
+    first = run("acme/widgets")
+    assert "(default; set yours with --promise)" in first.flat
+    run("acme/widgets", "--promise", "2d")
+    again = run("acme/widgets")
+    assert "reply promise: 2 days" in again.flat and "(default" not in again.flat
+
+
+def test_an_overdue_newcomer_is_the_next_step(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    fake_github.add_issue("acme/widgets", "Install fails on 3.13", "newdev", "FIRST_TIME_CONTRIBUTOR",
+                          created_at=ago(4))
+    env(monkeypatch, tmp_path, fake_github)
+
+    result = run("acme/widgets")
+
+    assert 'Next: reply to @newdev on #2 "Install fails on 3.13"' in result.flat
+    assert "their first issue here" in result.flat
+
+
+def test_draft_writes_reviewable_files_and_never_overwrites(monkeypatch, tmp_path, fake_github):
+    fresh_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+    plain = run("acme/widgets")
+    calls_plain = len(fake_github.requests)
+
+    out = tmp_path / "drafts"
+    result = run("acme/widgets", "--draft", str(out))
+
+    assert result.exit_code == 0, result.output
+    assert len(fake_github.requests) - calls_plain == calls_plain  # drafting makes no extra calls
+    contributing = (out / "CONTRIBUTING.md").read_text()
+    assert "    pytest" in contributing and "3 days" in contributing
+    assert (out / ".github/pull_request_template.md").exists()
+    assert (out / ".github/ISSUE_TEMPLATE/bug_report.md").exists()
+    assert "TODO(you)" in (out / "SECURITY.md").read_text()
+    assert "commit them yourself" in result.flat
+    assert plain.exit_code == 0
+
+    (out / "CONTRIBUTING.md").write_text("mine")
+    again = run("acme/widgets", "--draft", str(out))
+    assert (out / "CONTRIBUTING.md").read_text() == "mine"
+    assert "Skipped (already there, left unchanged): CONTRIBUTING.md" in again.flat
+
+
+def test_draft_refuses_a_clone_of_another_repo(monkeypatch, tmp_path, fake_github):
+    fresh_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+    clone = tmp_path / "other"
+    clone.mkdir()
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    subprocess.run(["git", "-C", str(clone), "remote", "add", "origin", "https://github.com/other/repo"], check=True)
+
+    result = run("acme/widgets", "--draft", str(clone / "out"))
+
+    assert result.exit_code == 2 and "other/repo" in result.flat
+    assert not (clone / "out").exists() and fake_github.requests == []
+
+
+def test_draft_accepts_its_own_clone():
+    assert drafts.origin_repo("git@github.com:Acme/Widgets.git") == "Acme/Widgets"
+    assert drafts.origin_repo("https://github.com/acme/widgets") == "acme/widgets"
+    assert drafts.origin_repo("ssh://git@github.com/acme/widgets.git/") == "acme/widgets"
+    assert drafts.origin_repo("https://gitlab.com/acme/widgets") is None
+
+
+def test_a_committed_draft_security_file_still_flags_its_placeholder(fake_github):
+    fresh_repo(fake_github)
+    now = datetime.now(timezone.utc)
+    snap = launchpad.gather(fake_github.client(), "acme/widgets", now=now)
+    rendered = drafts.render(snap, launchpad.assess(snap, now=now))
+    snap.paths.append("SECURITY.md")
+    snap.files["SECURITY.md"] = rendered["SECURITY.md"]
+    check = launchpad.assess(snap, now=now).check("placeholders")
+    assert check.outcome == FAIL and "SECURITY.md" in check.how
+
+
+def test_status_shows_readiness(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+
+    empty = CliRunner().invoke(cli.app, ["status"])
+    assert "linus ready" in empty.output and "linus init" in empty.output
+
+    run("acme/widgets")
+    after = CliRunner().invoke(cli.app, ["status"])
+    flat = " ".join(after.output.split())
+    assert "acme/widgets · as of" in flat and "No repos yet" not in flat
+
+
+def test_init_points_to_ready(monkeypatch, tmp_path, fake_github):
+    fresh_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+    monkeypatch.setattr(cli, "GitHub", lambda token: fake_github.client())
+
+    result = CliRunner().invoke(cli.app, ["init", "acme/widgets", "--no-sandbox"])
+
+    assert result.exit_code == 0, result.output
+    assert "linus ready acme/widgets" in " ".join(result.output.split())
+
+
+def test_rate_limit_left_is_shown(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    fake_github.remaining = 43
+    env(monkeypatch, tmp_path, fake_github)
+    assert "43 left this hour" in run("acme/widgets").flat
+
+
+def test_bridge_to_bounties_after_an_outside_merge(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    fake_github.add_issue("acme/widgets", "Fix typo", "newdev", "CONTRIBUTOR", pr=True, state="closed",
+                          merged_at=ago(3))
+    env(monkeypatch, tmp_path, fake_github)
+    result = run("acme/widgets")
+    assert "outside contributors (1 merged PRs)" in result.flat and "linus init acme/widgets" in result.flat
+
+
+# -- --verify (sandbox and git mocked) -----------------------------------------------------------
+
+def _verify_env(monkeypatch, outcome="pass", image="linus-sandbox-acme-widgets", infra=False):
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[:2] == ["git", "clone"]:
+            from pathlib import Path
+            Path(cmd[-1]).mkdir(parents=True)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return subprocess.CompletedProcess(cmd, 0, "abc1234\n", "")
+
+    def fake_pytest(tree, targets, label, roots=None):
+        if infra:
+            raise sandbox.InfrastructureError("docker run failed")
+        calls.append(("pytest", targets))
+        failed = 0 if outcome == "pass" else 2
+        return sandbox.RunResult(label, "pytest", 0 if outcome == "pass" else 1, 14, failed, 0, 1.0, False, "",
+                                 ["tests/test_a.py::test_x", "tests/test_a.py::test_y"][:failed], [])
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(sandbox, "use_repo_image", lambda repo: image)
+    monkeypatch.setattr(sandbox, "image_id", lambda: "sha256:x")
+    monkeypatch.setattr(sandbox, "pytest", fake_pytest)
+    return calls
+
+
+def test_verify_pass_fail_and_infrastructure(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+
+    calls = _verify_env(monkeypatch, "pass")
+    data = json.loads(run("acme/widgets", "--verify", "--json").output)
+    check = next(c for c in data["checks"] if c["id"] == "verify")
+    assert check["outcome"] == "pass" and "14 passed" in check["how"] and "main@abc1234" in check["how"]
+    assert ("pytest", ["tests"]) in calls and data["verify"]["sha"] == "abc1234"
+
+    _verify_env(monkeypatch, "fail")
+    data = json.loads(run("acme/widgets", "--verify", "--json").output)
+    check = next(c for c in data["checks"] if c["id"] == "verify")
+    assert check["outcome"] == "fail" and "test_x" in check["how"]
+    assert any(s["id"] == "verify" for s in data["next"])
+
+    _verify_env(monkeypatch, infra=True)
+    result = run("acme/widgets", "--verify", "--json")
+    assert result.exit_code == 0
+    check = next(c for c in json.loads(result.output)["checks"] if c["id"] == "verify")
+    assert check["outcome"] == "unknown" and "sandbox failed" in check["how"]
+
+
+def test_verify_wants_init_when_dependencies_are_missing(monkeypatch, tmp_path, fake_github):
+    repo = healthy_repo(fake_github)
+    repo["files"]["pyproject.toml"] = PYPROJECT + '\n[project.optional-dependencies]\nx = []\n'
+    repo["files"]["requirements.txt"] = "attrs\n"
+    env(monkeypatch, tmp_path, fake_github)
+    calls = _verify_env(monkeypatch, image=sandbox.BASE_IMAGE)
+
+    data = json.loads(run("acme/widgets", "--verify", "--json").output)
+
+    check = next(c for c in data["checks"] if c["id"] == "verify")
+    assert check["outcome"] == "unknown" and "linus init acme/widgets" in check["how"]
+    assert calls == []  # nothing cloned, nothing run
+
+
+def test_verify_targets():
+    paths = ["tests/unit/test_a.py", "tests/test_b.py", "src/x.py"]
+    assert launchpad.verify_targets("uv run pytest -q tests/unit", paths) == ["tests/unit"]
+    assert launchpad.verify_targets("pytest", paths) == ["tests"]
+    assert launchpad.verify_targets("python -m pytest -x", ["test_x.py"]) == []
+
+
+def test_gather_reads_the_account_defaults_repo(monkeypatch, tmp_path, fake_github):
+    fresh_repo(fake_github)
+    defaults = fake_github.add_repo("acme/.github")
+    defaults["files"] |= {"CONTRIBUTING.md": "Run `pytest` before a PR.\n", "SECURITY.md": "Mail sec@acme.dev\n"}
+    env(monkeypatch, tmp_path, fake_github)
+
+    data = json.loads(run("acme/widgets", "--json").output)
+
+    checks = {c["id"]: c for c in data["checks"]}
+    assert checks["contributing"]["outcome"] == "pass" and "acme/.github" in checks["contributing"]["how"]
+    assert checks["security"]["outcome"] == "pass"
+    assert data["calls"] <= 35

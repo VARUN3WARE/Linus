@@ -121,6 +121,18 @@ class LocalSource:
             tar.extractall(dest, filter="data")
 
 
+def git_auth_env(token: str) -> dict[str, str]:
+    """An environment for git that never prompts and, with a token, authenticates
+    to github.com over https. The token goes in the environment, not argv, so it
+    never shows up in a process list."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    if token:
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        env |= {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+                "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {basic}"}
+    return env
+
+
 class GitHubSource(LocalSource):
     """One month of a GitHub repo's PRs. It only reads: nothing here writes to GitHub."""
 
@@ -155,12 +167,7 @@ class GitHubSource(LocalSource):
         """Clone (or fetch) the repo, with every PR's head as refs/remotes/pull/<n>."""
         if self._synced:
             return
-        env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
-        if self.token and self.remote.startswith("https://github.com/"):
-            # In the environment, not argv, so the token never shows up in a process list.
-            basic = base64.b64encode(f"x-access-token:{self.token}".encode()).decode()
-            env |= {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
-                    "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {basic}"}
+        env = git_auth_env(self.token if self.remote.startswith("https://github.com/") else "")
         if not (self.repo / ".git").exists():
             self.root.mkdir(parents=True, exist_ok=True)
             subprocess.run(["git", "clone", "--quiet", "--no-checkout", self.remote, str(self.repo)],

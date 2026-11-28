@@ -20,6 +20,7 @@ class FakeGitHub:
         self.repos: dict[str, dict] = {}
         self.requests: list[httpx.Request] = []
         self.fail: re.Pattern | None = None  # paths matching this answer 502
+        self.remaining = 4999  # sent back as X-RateLimit-Remaining
 
     def add_repo(self, full: str) -> dict:
         repo = {"full_name": full, "default_branch": "main", "labels": [], "issues": [], "comments": [],
@@ -27,10 +28,49 @@ class FakeGitHub:
         self.repos[full] = repo
         return repo
 
-    def client(self) -> GitHub:
-        return GitHub("tok", transport=httpx.MockTransport(self.handle), sleep=lambda s: None)
+    def client(self, token: str = "tok") -> GitHub:
+        return GitHub(token, transport=httpx.MockTransport(self.handle), sleep=lambda s: None)
+
+    def add_issue(self, full: str, title: str, author: str = "newdev", association: str = "NONE", *,
+                  pr: bool = False, body: str = "", labels: tuple[str, ...] = (), created_at: str = "",
+                  state: str = "open", merged_at: str | None = None, user_type: str = "User") -> dict:
+        """An issue (or PR) opened by someone, as GitHub lists it."""
+        repo = self.repos[full]
+        n = repo["next"]
+        item = {"number": n, "title": title, "body": body, "state": state,
+                "user": {"login": author, "type": user_type}, "author_association": association,
+                "labels": [{"name": name} for name in labels], "comments": 0,
+                "html_url": f"https://github.com/{full}/{'pull' if pr else 'issues'}/{n}",
+                "created_at": created_at or "2026-11-20T10:00:00Z"}
+        if pr:
+            item |= {"pull_request": {}, "merged_at": merged_at, "head": {"ref": f"pr-{n}", "sha": ""},
+                     "base": {"ref": "main", "sha": ""}}
+        repo["next"] += 1
+        repo["issues"].append(item)
+        return item
+
+    def add_comment(self, full: str, number: int, author: str, association: str, *, user_type: str = "User",
+                    created_at: str = "2026-11-21T10:00:00Z", body: str = "thanks") -> dict:
+        repo = self.repos[full]
+        comment = {"id": len(repo["comments"]) + 1, "issue": number, "body": body, "created_at": created_at,
+                   "user": {"login": author, "type": user_type}, "author_association": association}
+        repo["comments"].append(comment)
+        self._issue(repo, number)["comments"] += 1
+        return comment
+
+    def add_review(self, full: str, number: int, author: str, association: str, *, state: str = "COMMENTED",
+                   submitted_at: str = "2026-11-21T10:00:00Z") -> dict:
+        review = {"pr": number, "state": state, "submitted_at": submitted_at,
+                  "user": {"login": author, "type": "User"}, "author_association": association}
+        self.repos[full].setdefault("reviews", []).append(review)
+        return review
 
     def handle(self, request: httpx.Request) -> httpx.Response:
+        response = self._handle(request)
+        response.headers["x-ratelimit-remaining"] = str(self.remaining)
+        return response
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         path, method = unquote(request.url.path), request.method
         if self.fail and self.fail.search(path):
@@ -58,7 +98,25 @@ class FakeGitHub:
             if method == "PATCH":
                 repo.update(body)
             return ok({"full_name": repo["full_name"], "default_branch": repo["default_branch"],
-                       "permissions": repo["permissions"], "private": False})
+                       "permissions": repo["permissions"], "private": False,
+                       "description": repo.get("description", ""), "topics": repo.get("topics", []),
+                       "license": repo.get("license"), "archived": repo.get("archived", False),
+                       "html_url": f"https://github.com/{repo['full_name']}"})
+        if rest == "/readme":
+            if "readme" not in repo:
+                return httpx.Response(404, json={"message": "Not Found"})
+            path, text = repo["readme"]
+            return ok({"path": path, "size": len(text.encode()), "encoding": "base64",
+                       "content": base64.b64encode(text.encode()).decode()})
+        if rest in ("/releases", "/tags"):
+            return ok(repo.get(rest[1:], []))
+        if rest == "/private-vulnerability-reporting":
+            status = repo.get("pvr_status", 200)
+            if status != 200:
+                return httpx.Response(status, json={"message": "Must have admin rights to Repository."})
+            return ok({"enabled": repo.get("pvr", False)})
+        if m := re.match(r"^/pulls/(\d+)/reviews$", rest):
+            return ok([r for r in repo.get("reviews", []) if r["pr"] == int(m.group(1))])
         if m := re.match(r"^/contents/(.+)$", rest):
             if m.group(1) not in repo["files"]:
                 return httpx.Response(404, json={"message": "Not Found"})
@@ -84,6 +142,8 @@ class FakeGitHub:
                 repo["issues"].append(item)
                 return ok(item, 201)
             items = repo["issues"]
+            if q.get("state") in ("open", "closed"):
+                items = [i for i in items if i.get("state", "open") == q["state"]]
             if rest == "/pulls":
                 items = [i for i in items if "pull_request" in i]
             if "labels" in q:

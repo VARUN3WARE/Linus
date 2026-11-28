@@ -59,6 +59,8 @@ class GitHub:
         self._sleep = sleep
         self._login: str | None = None
         self.calls = 0
+        self.rate_remaining: str | None = None  # X-RateLimit-Remaining from the latest response
+        self.authenticated = bool(token)
 
     def _retry_after(self, resp: httpx.Response, attempt: int) -> float | None:
         """Seconds to wait before retrying `resp`, or None if retrying won't help."""
@@ -88,6 +90,7 @@ class GitHub:
                 self._sleep(BACKOFF_S * 2 ** attempt)
                 continue
             self.calls += 1
+            self.rate_remaining = resp.headers.get("x-ratelimit-remaining", self.rate_remaining)
             if resp.is_success:
                 return resp
             wait = self._retry_after(resp, attempt)
