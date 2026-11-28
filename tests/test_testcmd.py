@@ -115,3 +115,40 @@ def test_ci_expressions_give_the_plain_tool_command():
     wf = {".github/workflows/t.yml": "jobs:\n  t:\n    steps:\n      - run: uv run tox run -e ${{ matrix.tox }}\n"}
     found = detect(["src/x.py"], {}, wf)
     assert found.command == "tox" and found.tool == "tox"
+
+
+# -- other ecosystems -------------------------------------------------------------------
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("line, command, tool", [
+    ("npm ci && npm test", "npm test", "npm"),
+    ("pnpm run test -- --coverage", "pnpm run test -- --coverage", "pnpm"),
+    ("npx vitest run", "npx vitest run", "vitest"),
+    ("cargo test --all-features", "cargo test --all-features", "cargo"),
+    ("go test -race ./...", "go test -race ./...", "go"),
+])
+def test_ci_lines_from_other_ecosystems(line, command, tool):
+    wf = {".github/workflows/ci.yml": f"jobs:\n  t:\n    steps:\n      - run: {line}\n"}
+    found = detect(["src/index.ts"], {}, wf)
+    assert (found.command, found.tool) == (command, tool)
+
+
+def test_manifests_from_other_ecosystems():
+    pkg = '{"name": "widgets", "scripts": {"test": "vitest run"}}'
+    assert detect(["package.json"], {"package.json": pkg}, {}).command == "npm test"
+    assert detect(["package.json", "pnpm-lock.yaml"], {"package.json": pkg}, {}).command == "pnpm test"
+    placeholder = '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}'
+    assert detect(["package.json"], {"package.json": placeholder}, {}) is None
+    assert detect(["Cargo.toml", "src/lib.rs"], {}, {}).command == "cargo test"
+    assert detect(["go.mod", "main.go"], {}, {}).command == "go test ./..."
+
+
+def test_ecosystem():
+    from linus.testcmd import ecosystem
+    assert ecosystem(["package.json", "docs/conf.py"]) == "node"
+    assert ecosystem(["pyproject.toml", "package.json"], "TypeScript") == "node"
+    assert ecosystem(["pyproject.toml", "package.json"]) == "python"
+    assert ecosystem(["Cargo.toml"]) == "rust" and ecosystem(["go.mod"]) == "go"
+    assert ecosystem(["index.html"]) is None

@@ -430,8 +430,11 @@ def test_unread_pyproject_makes_the_test_command_unknown():
 
 
 def test_non_python_and_unrecognised_tests_are_not_failures():
+    c_repo = bare(language="C", paths=["CMakeLists.txt", "src/main.c", "docs/conf.py"])
+    assert assess(c_repo, now=NOW).check("test-command").outcome == UNKNOWN
     js = bare(language="JavaScript", paths=["package.json", "src/index.js", "docs/conf.py"])
-    assert assess(js, now=NOW).check("test-command").outcome == UNKNOWN
+    check = assess(js, now=NOW).check("test-command")
+    assert check.outcome == FAIL and "vitest" in check.fix
     django = bare(language="Python", paths=["manage.py", "app/tests.py", "app/models.py"])
     check = assess(django, now=NOW).check("test-command")
     assert check.outcome == UNKNOWN and "app/tests.py" in check.how
@@ -454,3 +457,21 @@ def test_cold_start_rules_make_a_bounty_on_a_good_first_issue_safe():
     snap = healthy(items=[issue(12, labels=["good first issue", "bounty"], body="- [ ] do it")])
     check = assess(snap, now=NOW, unpaid_labels=("good first issue",)).check("bounty-on-gfi")
     assert check.outcome == PASS and "cold_start" in check.how
+
+
+
+def test_a_typescript_repo_is_checked_in_its_own_terms():
+    pkg = '{"name": "@acme/widgets", "scripts": {"test": "vitest run"}}'
+    ci = "jobs:\n  t:\n    steps:\n      - run: npm ci\n      - run: npm test\n"
+    paths = ["package.json", "package-lock.json", "src/index.ts", "src/index.test.ts", ".github/workflows/ci.yml",
+             "README.md", "LICENSE"]
+    snap = healthy(language="TypeScript", paths=paths, files={"package.json": pkg},
+                   workflows={".github/workflows/ci.yml": ci}, readme_text="# widgets\n\nShort.\n")
+    report = assess(snap, now=NOW)
+    assert report.check("test-command").how == "`npm test` (from .github/workflows/ci.yml)"
+    assert report.check("ci").outcome == PASS
+    assert "npm install @acme/widgets" in report.check("readme-install").fix
+    rendered = drafts.render(snap, report)
+    assert "    npm ci" in rendered["CONTRIBUTING.md"] and "    npm test" in rendered["CONTRIBUTING.md"]
+    assert "- Node version:" in rendered[".github/ISSUE_TEMPLATE/bug_report.md"]
+    assert ".github/workflows/tests.yml" not in rendered  # the workflow draft is pytest-only

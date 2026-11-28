@@ -396,7 +396,8 @@ def gather(gh: GitHub, repo: str, *, now: datetime, max_calls: int | None = None
         if found is not None:
             snap.defaults_repo, snap.default_paths = defaults, found
 
-    wanted = [(repo, find(snap.paths, "pyproject.toml"), "pyproject.toml")]
+    wanted = [(repo, find(snap.paths, "pyproject.toml"), "pyproject.toml"),
+              (repo, find(snap.paths, "package.json"), "package.json")]
     for rx in (CONTRIBUTING_RX, COC_RX, SECURITY_RX):
         key, _, _ = locate(snap, rx)
         if key:
@@ -545,21 +546,48 @@ def _first_line(block: str) -> str:
 def is_python(snap: Snapshot) -> bool:
     """A Python project: GitHub says so, or it has Python packaging. A stray .py
     file (a Sphinx conf.py in a JS repo) isn't enough."""
-    if snap.language:
-        return snap.language == "Python" or any(
-            p in snap.paths for p in ("pyproject.toml", "setup.py", "setup.cfg"))
-    return testcmd.is_python(snap.paths)
+    return ecosystem(snap) == "python"
+
+
+def ecosystem(snap: Snapshot) -> str | None:
+    """python, node, rust or go (the ones Linus knows how to test), or None."""
+    eco = testcmd.ecosystem(snap.paths, snap.language)
+    if eco == "python" and snap.language and snap.language != "Python" and not any(
+            p in snap.paths for p in ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt")):
+        return None  # a stray .py file (a Sphinx conf.py in a C repo) doesn't make it Python
+    return eco
+
+
+NO_TESTS_FIX = {
+    "python": 'Add tests/ with pytest, and `[tool.pytest.ini_options]` with `testpaths = ["tests"]` in pyproject.toml.',
+    "node": 'Add a test runner (for example `npm install --save-dev vitest`) and a "test" script in package.json.',
+    "rust": "Add `#[test]` functions or a tests/ folder; `cargo test` runs them.",
+    "go": "Add `_test.go` files next to your code; `go test ./...` runs them.",
+}
+TEST_FILES = re.compile(r"(^|/)(tests?\.py|test_[^/]*\.py|[^/]*_test\.py|[^/]*_test\.go|[^/]*\.(test|spec)\.[jt]sx?)$"
+                        r"|(^|/)(tests?|__tests__|spec)/")
 
 
 def user_install(snap: Snapshot) -> str:
     """How a user installs the project (not a contributor's dev install)."""
+    eco = ecosystem(snap)
+    if eco == "node":
+        try:
+            name = json.loads(snap.files.get("package.json", "{}")).get("name")
+        except (ValueError, AttributeError):
+            name = None
+        return f"npm install {name}" if name else f"npm install github:{snap.repo}"
+    if eco == "rust":
+        return f"cargo add {snap.repo.split('/')[-1]}"
+    if eco == "go":
+        return f"go get github.com/{snap.repo}"
     try:
         name = (tomllib.loads(snap.files.get("pyproject.toml", "")).get("project") or {}).get("name")
     except tomllib.TOMLDecodeError:
         name = None
     if name:
         return f"pip install {name}"
-    if is_python(snap):
+    if eco == "python":
         return f"pip install git+https://github.com/{snap.repo}.git"
     return "the one command that installs it"
 
@@ -709,24 +737,23 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
 
     # Gate 3: can run it
     cmd = None if tree_gap else testcmd.detect(snap.paths, snap.files, snap.workflows)
-    python = is_python(snap)
-    unread = [k for k in snap.unknown if k == "file:pyproject.toml" or k.startswith("file:.github/workflows/")]
-    test_files = [p for p in snap.paths if re.search(r"(^|/)(tests?\.py|test_[^/]*\.py|[^/]*_test\.py)$|(^|/)tests?/", p)]
+    eco = ecosystem(snap)
+    unread = [k for k in snap.unknown if k in ("file:pyproject.toml", "file:package.json")
+              or k.startswith("file:.github/workflows/")]
+    test_files = [p for p in snap.paths if TEST_FILES.search(p)]
     if tree_gap:
         add("test-command", "run", UNKNOWN, tree_gap)
-    elif not python:
-        add("test-command", "run", UNKNOWN, "test detection covers Python only for now")
     elif cmd:
         add("test-command", "run", PASS, f"`{cmd.command}` (from {cmd.source})")
+    elif not eco:
+        add("test-command", "run", UNKNOWN, "test detection covers Python, JavaScript/TypeScript, Rust and Go")
     elif unread:
         add("test-command", "run", UNKNOWN, f"couldn't read {unread[0].split(':', 1)[1]}")
     elif test_files:
         add("test-command", "run", UNKNOWN, f"tests found ({test_files[0]}) but no command Linus recognises; "
             "say in the README or CONTRIBUTING how to run them")
     else:
-        add("test-command", "run", FAIL, "no tests found",
-            'Add tests/ with pytest, and `[tool.pytest.ini_options]` with `testpaths = ["tests"]` '
-            "in pyproject.toml.", "add tests and a test command")
+        add("test-command", "run", FAIL, "no tests found", NO_TESTS_FIX[eco], "add tests and a test command")
 
     all_workflows = [p for p in snap.paths if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", p)]
     ci_fix = "Review the tests.yml from `--draft DIR`, or use GitHub's Actions → Python application starter."
@@ -743,7 +770,7 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
     else:
         # Tests can run through scripts Linus can't see into (`scripts/test`, `just test`); don't call it missing.
         add("ci", "run", UNKNOWN, f"{len(all_workflows)} workflow(s), none runs a test command Linus recognises "
-            "(pytest, tox, nox, make test, hatch test, unittest)", ci_fix)
+            "(pytest, tox, nox, make test, npm test, cargo test, go test and others)", ci_fix)
 
     if gap := missing("releases"):
         add("release", "run", UNKNOWN, gap)

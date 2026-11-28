@@ -86,7 +86,7 @@ labels: bug
 
 ## Versions
 - {name} version:
-- Python version:
+- {runtime} version:
 - OS:
 """
 
@@ -129,8 +129,15 @@ class DraftError(Exception):
     """DIR can't be used for drafts; nothing was written."""
 
 
-def install_command(files: dict[str, str], paths: list[str]) -> str:
+def install_command(files: dict[str, str], paths: list[str], eco: str | None = "python") -> str:
     """How a contributor installs the project for development, from its own files."""
+    if eco == "node":
+        return ("npm ci" if "package-lock.json" in paths else "pnpm install" if "pnpm-lock.yaml" in paths
+                else "yarn install" if "yarn.lock" in paths else "npm install")
+    if eco == "rust":
+        return "cargo build"
+    if eco == "go":
+        return "go mod download"
     if "pyproject.toml" in files:
         try:
             data = tomllib.loads(files["pyproject.toml"])
@@ -158,12 +165,14 @@ def render(snap: launchpad.Snapshot, report: launchpad.Report) -> dict[str, str]
         return {}  # without the file list Linus can't tell what's missing
     name = snap.repo.split("/")[-1]
     cmd = testcmd.detect(snap.paths, snap.files, snap.workflows)
-    install = install_command(snap.files, snap.paths)
+    eco = launchpad.ecosystem(snap)
+    install = install_command(snap.files, snap.paths, eco)
     ci = report.check("ci")
     fields = {
         "name": name, "repo": snap.repo, "install_command": install,
         "test_command": cmd.command if cmd else TODO_TEST,
         "promise_text": launchpad.promise_text(report.promise_hours),
+        "runtime": {"python": "Python", "node": "Node", "rust": "Rust", "go": "Go"}.get(eco or "", "Runtime"),
         "ci_line": "CI runs the same command on every pull request." if ci and ci.outcome == launchpad.PASS else "",
         "pvr_line": (f"Report them privately through GitHub: https://github.com/{snap.repo}/security/advisories/new"
                      if snap.pvr else
