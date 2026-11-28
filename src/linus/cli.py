@@ -817,10 +817,6 @@ def payouts(
 
 # -- starting a project: linus ready ----------------------------------------------------
 
-def _push_command(directory: str, files: list[str]) -> str:
-    return f'cd {directory} && git add {" ".join(files)} && git commit -m "Add starter files" && git push'
-
-
 def _write_client(settings: Settings) -> GitHub:
     """The client for `ready --pr`'s writes: no redirects (a POST must not turn into a GET)."""
     return GitHub(settings.github_token)
@@ -1037,10 +1033,11 @@ def ready(
         drafted = starter_pr = None
     if drafted or starter_pr:
         rep.next = launchpad.next_steps(rep.checks, rep.waiting, rep.promise_hours, snap.repo, drafted, starter_pr)
-    drafted_not_pushed = bool(drafted and pushed_before and not written)
+    drafted_not_pushed = bool(drafted and pushed_before and not written and any(
+        c.outcome == launchpad.FAIL for c in rep.checks if c.id in starter_ids))
     if drafted_not_pushed:
         rep.notes.append(f"{snap.default_branch} doesn't have the starter files you drafted on "
-                         f"{drafted['at'][:10]} yet: {_push_command(drafted['dir'], drafted['files'])}")
+                         f"{drafted['at'][:10]} yet: {launchpad.push_command(drafted['dir'], drafted['files'])}")
     launchpad.save(settings.state_dir, rep, drafted, starter_pr)
     if since is not None:
         since["drafted_not_pushed"] = drafted_not_pushed
@@ -1078,7 +1075,7 @@ def ready(
                           if "tree" in snap.unknown else "No starter files to draft: GitHub already has them.")
         if written:
             console.print("Review them, then commit and push them yourself; they're committed under your name:")
-            console.print(f"  {_push_command(str(draft), written)}", soft_wrap=True)
+            console.print(f"  {escape(launchpad.push_command(str(draft), written))}", soft_wrap=True)
             inside = subprocess.run(["git", "-C", str(draft), "rev-parse", "--show-toplevel"],
                                     capture_output=True, text=True).returncode == 0
             if not inside:

@@ -176,6 +176,9 @@ class Report:
     rate_remaining: str | None = None
     verify: dict | None = None
     notes: list = field(default_factory=list)
+    # What this run actually saw: every open outside item read, the ones whose replies
+    # show a maintainer answer, and whether the open list was complete.
+    seen: dict = field(default_factory=dict)
 
     def check(self, check_id: str) -> Check | None:
         return next((c for c in self.checks if c.id == check_id), None)
@@ -661,6 +664,14 @@ def gfi_link(snap: Snapshot, cmd=None) -> str:
     return f"https://github.com/{snap.repo}/issues/new?{query}"
 
 
+def push_command(directory: str, files: list[str]) -> str:
+    """The git line to commit and push drafted files, quoted so it can be pasted as is."""
+    import shlex
+
+    return (f"cd {shlex.quote(str(directory))} && git add {' '.join(shlex.quote(f) for f in files)} && "
+            'git commit -m "Add starter files" && git push')
+
+
 def _since(snap: Snapshot) -> str:
     n = snap.commits_since_release
     return "" if n is None else f"; {n} commit{'s' if n != 1 else ''} since"
@@ -1112,11 +1123,15 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
         reviews = " (PR reviews weren't checked)" if any(i["is_pr"] for i in silent) else ""
         notes.append(f"{len(silent)} open issue{'s' if len(silent) != 1 else ''}/PR{'s' if len(silent) != 1 else ''}"
                      f" from others, older than {WINDOW_DAYS} days, have no comments{reviews}: {listed}")
+    answered_now = [i["number"] for i in outside
+                    if str(i["number"]) in snap.replies and _replied(i, snap.replies[str(i["number"])])]
+    seen = {"open": [i["number"] for i in snap.items if _outside(i)], "answered": answered_now,
+            "complete": not issues_gap and not snap.items_truncated}
     report = Report(repo=snap.repo, default_branch=snap.default_branch,
                     checked_at=checked_at or now.isoformat(timespec="seconds"), promise_hours=promise_hours,
                     promise_is_default=promise_is_default, checks=checks, waiting=waiting, unchecked=unchecked,
                     outside_merged=outside_merged, next=[], calls=snap.calls, rate_remaining=snap.rate_remaining,
-                    notes=notes)
+                    notes=notes, seen=seen)
     report.next = next_steps(checks, waiting, promise_hours, snap.repo)
     return report
 
@@ -1168,8 +1183,7 @@ def next_steps(checks: list[Check], waiting: list[dict], promise_hours: int = DE
                     "title": f"push the {len(files)} starter files you drafted on {str(drafted.get('at', ''))[:10]}",
                     "detail": "GitHub doesn't have them yet: " + "; ".join(d.how for d in draftable),
                     "why": "Contributors see the files once they're on your default branch.", "tag": "convention",
-                    "fix": f"cd {drafted.get('dir', '.')} && git add {' '.join(files)} && "
-                           'git commit -m "Add starter files" && git push',
+                    "fix": push_command(drafted.get("dir", "."), files),
                     "url": "", "fixes": [d.id for d in draftable]})
             elif c is draftable[0]:
                 steps.append({
@@ -1207,18 +1221,30 @@ def compare(previous: dict | None, report: Report) -> dict | None:
     before = (previous.get("report") or {})
     old = {c["id"]: c["outcome"] for c in before.get("checks", [])}
     # A ? that didn't count (nothing to check yet, e.g. no policy files) turning ✗ is new;
-    # a ? where Linus couldn't look hides what it was, so it isn't.
-    didnt_apply = {c["id"] for c in before.get("checks", []) if c.get("counted") is False}
-    fixed = [c.id for c in report.checks if old.get(c.id) == FAIL and c.outcome == PASS]
+    # a ? where Linus couldn't look hides what it was, so it isn't. `verify` is ? whenever
+    # --verify isn't passed: that's not looking, so it never counts as "didn't apply".
+    didnt_apply = {c["id"] for c in before.get("checks", []) if c.get("counted") is False} - {"verify"}
+    promise_before = previous.get("promise_hours", report.promise_hours)
+    same_promise = promise_before == report.promise_hours
+    # Waiting counts compare only when both runs could read replies, under the same promise.
+    old_waiting = old.get("waiting")
+    now_waiting = (report.check("waiting") or Check("waiting", "answer", UNKNOWN, "")).outcome
+    counts_ok = same_promise and old_waiting not in (None, UNKNOWN) and now_waiting != UNKNOWN
+    fixed = [c.id for c in report.checks if old.get(c.id) == FAIL and c.outcome == PASS
+             and (c.id != "waiting" or counts_ok)]
     new = [c.id for c in report.checks if c.id != "waiting" and c.outcome == FAIL
            and (old.get(c.id) == PASS or (old.get(c.id) == UNKNOWN and c.id in didnt_apply))]
     was = {w["number"]: w for w in before.get("waiting", []) if w.get("overdue")}
-    now_overdue = {w["number"] for w in report.waiting if w["overdue"]}
-    still = {w["number"] for w in report.waiting}
-    answered = [w for n, w in sorted(was.items()) if n not in still]
+    seen = report.seen or {}
+    # Answered only when Linus read a maintainer reply this time, or the item is gone
+    # from a complete list of open items (closed). Not read is not answered.
+    answered = [w for n, w in sorted(was.items())
+                if n in set(seen.get("answered", [])) or (seen.get("complete") and n not in set(seen.get("open", [])))]
     return {"checked_at": previous.get("checked_at"), "fixed": fixed, "new": new,
             "answered": [{"number": w["number"], "author": w["author"]} for w in answered],
-            "overdue_before": len(was), "overdue_now": len(now_overdue)}
+            "overdue_before": len(was), "overdue_now": sum(1 for w in report.waiting if w["overdue"]),
+            "counts_ok": counts_ok,
+            "promise_changed": None if same_promise else [promise_before, report.promise_hours]}
 
 
 def since_line(since: dict, report: Report) -> str:
@@ -1229,8 +1255,10 @@ def since_line(since: dict, report: Report) -> str:
                                                          for w in since["answered"][:3]))
     if since["fixed"]:
         parts.append("fixed " + ", ".join(NAMES.get(i, i) for i in since["fixed"]))
+    if changed := since.get("promise_changed"):
+        parts.append(f"promise changed from {promise_text(changed[0])} to {promise_text(changed[1])}")
     before, now = since.get("overdue_before", 0), since.get("overdue_now", 0)
-    if before != now:
+    if since.get("counts_ok", True) and before != now:
         parts.append(f"waiting past your promise: {now} (was {before})")
     if since["new"]:
         parts.append("new to do: " + ", ".join(NAMES.get(i, i) for i in since["new"]))

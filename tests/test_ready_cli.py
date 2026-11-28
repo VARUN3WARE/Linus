@@ -648,3 +648,47 @@ def test_ready_points_to_triage_when_prs_compete(monkeypatch, tmp_path, fake_git
         fake_github.add_issue("acme/widgets", "fix", who, "NONE", pr=True, body="Fixes #1", created_at=ago(1))
     env(monkeypatch, tmp_path, fake_github)
     assert "2 open PRs fix #1: compare them with `uv run linus triage acme/widgets`" in run("acme/widgets").flat
+
+
+
+# -- fifth review: the since line only reports what Linus saw ----------------------------------------
+
+def test_an_unreadable_run_never_reports_someone_as_answered(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    fake_github.add_issue("acme/widgets", "Crash", "alice-dev", "NONE", created_at=ago(5))
+    env(monkeypatch, tmp_path, fake_github)
+    run("acme/widgets")
+    fake_github.fail = re.compile(r"/issues$")
+    result = run("acme/widgets")
+    assert "answered or closed" not in result.flat and "(was 1)" not in result.flat
+
+
+def test_a_changed_promise_is_said_not_counted_as_fixed(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    fake_github.add_issue("acme/widgets", "Crash", "alice-dev", "NONE", created_at=ago(2))
+    env(monkeypatch, tmp_path, fake_github)
+    run("acme/widgets", "--promise", "24h")
+    result = run("acme/widgets", "--promise", "7d")
+    assert "promise changed from 1 day to 7 days" in result.flat
+    assert "fixed replies" not in result.flat and "(was 1)" not in result.flat
+
+
+def test_the_push_command_survives_spaces_and_brackets(monkeypatch, tmp_path, fake_github):
+    import shlex
+    fresh_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+    clone = tmp_path / "My Projects" / "[wip] widgets"
+    drafted = run("acme/widgets", "--draft", str(clone))
+    assert "[wip] widgets" in drafted.output.replace("\n", "")
+    command = launchpad.push_command(str(clone), ["CONTRIBUTING.md"])
+    assert shlex.split(command)[1] == str(clone)
+
+
+def test_skipping_verify_doesnt_make_its_failure_new(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+    calls = _verify_env(monkeypatch, "fail")
+    run("acme/widgets", "--verify")
+    run("acme/widgets")
+    data = json.loads(run("acme/widgets", "--verify", "--json").output)
+    assert "verify" not in data["since_last"]["new"] and calls
