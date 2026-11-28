@@ -913,10 +913,12 @@ def ready(
                                "SECURITY) into DIR for you to review and commit. Never overwrites."),
     verify: bool = typer.Option(False, "--verify", help="Run the tests on a clean checkout in the sandbox "
                                 "(needs Docker and `make setup`)."),
+    pr: bool = typer.Option(False, "--pr", help="Open a draft pull request with the starter files the repo is "
+                            "missing, on a new branch, with your GITHUB_TOKEN (the only option that writes)."),
 ) -> None:
     """What a stranger needs to find, use, run and contribute to your project, and who is waiting on you.
 
-    Read-only: GET requests only, nothing posted, nothing committed. Works without a token on public repos."""
+    Read-only (GET requests only, nothing posted) unless you pass --pr. Works without a token on public repos."""
     settings = load_settings()
     try:
         split_repo(repo)
@@ -924,6 +926,9 @@ def ready(
             launchpad.parse_promise(promise)  # bad input fails before any network
         if draft is not None:
             drafts.check_dir(draft, repo)
+        if pr and not settings.github_token:
+            raise ValueError("--pr needs a GITHUB_TOKEN that can write to the repo (Contents and Pull requests: "
+                             "read and write)")
     except (ValueError, drafts.DraftError) as exc:
         console.print(f"[red]{escape(str(exc))}[/]")
         raise typer.Exit(2) from exc
@@ -964,11 +969,21 @@ def ready(
     skipped: list[str] = []
     if draft is not None:
         written, skipped = drafts.write(draft, drafts.render(snap, rep), snap.repo)
+    opened, pr_error = None, ""
+    if pr:
+        try:
+            opened = drafts.open_pull_request(gh, snap, drafts.render(snap, rep))
+        except (drafts.PullRequestError, GitHubError) as exc:
+            pr_error = str(exc)
     if as_json:
         data = rep.to_json()
         if draft is not None:
             data["drafts"] = {"dir": str(draft), "written": written, "skipped": skipped}
+        if pr:
+            data["pull_request"] = opened or {"error": pr_error}
         typer.echo(json.dumps(data, indent=2))
+        if pr_error:
+            raise typer.Exit(1)
         return
     if rep.outside_merged and not (repos.home(settings.state_dir, snap.repo) / "repo.json").exists():
         footer.insert(0, f"You have outside contributors ({rep.outside_merged} merged PRs). When you want to "
@@ -991,6 +1006,20 @@ def ready(
         if written:
             console.print("Review them, then commit them yourself (git add … && git commit). "
                           "They're committed under your name.")
+    if pr:
+        console.print()
+        if pr_error:
+            console.print(f"[red]No pull request opened:[/] {escape(pr_error)}")
+            raise typer.Exit(1)
+        elif opened["created"]:
+            console.print(f"[bold]Opened a draft pull request[/] with {', '.join(opened['files'])}: "
+                          f"{opened['url']}")
+            if opened["left_out"]:
+                console.print(f"Left out {', '.join(opened['left_out'])}: your token can't add workflow files "
+                              "(get it with --draft DIR).")
+            console.print("Review it on GitHub, fill in any TODO(you) lines, then merge it.")
+        else:
+            console.print(f"A starter-files pull request is already open: {opened['url']}")
 
 
 # `linus --help` lists commands in the order a maintainer uses them.

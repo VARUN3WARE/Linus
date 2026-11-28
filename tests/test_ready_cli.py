@@ -403,3 +403,58 @@ def test_markup_in_repo_text_never_breaks_the_output(monkeypatch, tmp_path, fake
 
     assert result.exit_code == 0, result.output
     assert "[/] [bold]x" in result.output
+
+
+# -- --pr: a draft pull request with the starter files ---------------------------------------------
+
+def test_pr_opens_one_draft_with_the_missing_files_and_is_idempotent(monkeypatch, tmp_path, fake_github):
+    repo = fresh_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+
+    result = run("acme/widgets", "--pr")
+
+    assert result.exit_code == 0, result.output
+    pulls = [i for i in repo["issues"] if "pull_request" in i]
+    assert len(pulls) == 1 and pulls[0]["draft"] is True and pulls[0]["head"]["ref"] == "linus/starter-files"
+    assert pulls[0]["title"] == "Add starter files for contributors"
+    files = {e["path"] for e in repo["trees"][-1]["tree"]}
+    assert {"CONTRIBUTING.md", "SECURITY.md", ".github/pull_request_template.md"} <= files
+    assert repo["commits"][-1]["parents"] == ["sha-main"]
+    assert "TODO(you)" in pulls[0]["body"] and "SECURITY.md" in pulls[0]["body"]
+    assert "Opened a draft pull request" in result.flat
+
+    again = run("acme/widgets", "--pr")
+    assert again.exit_code == 0 and "already open" in again.flat
+    assert len([i for i in repo["issues"] if "pull_request" in i]) == 1
+
+
+def test_pr_without_workflow_permission_leaves_the_workflow_out(monkeypatch, tmp_path, fake_github):
+    repo = fresh_repo(fake_github)
+    repo["files"][".github/workflows/lint.yml"] = "jobs: {}"   # CI exists but runs no tests: no draft
+    repo["files"].pop(".github/workflows/lint.yml")              # no CI at all: tests.yml is drafted
+    repo["deny_workflows"] = True
+    env(monkeypatch, tmp_path, fake_github)
+
+    data = json.loads(run("acme/widgets", "--pr", "--json").output)
+
+    assert data["pull_request"]["left_out"] == [".github/workflows/tests.yml"]
+    assert ".github/workflows/tests.yml" not in {e["path"] for e in repo["trees"][-1]["tree"]}
+
+
+def test_pr_needs_a_token_and_a_repo_with_commits(monkeypatch, tmp_path, fake_github):
+    fresh_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github, token="")
+    assert run("acme/widgets", "--pr").exit_code == 2
+
+    empty = fake_github.add_repo("acme/empty")
+    empty["empty"] = True
+    env(monkeypatch, tmp_path, fake_github)
+    result = run("acme/empty", "--pr")
+    assert result.exit_code == 1 and "push a first commit" in result.flat
+
+
+def test_without_pr_nothing_is_written(monkeypatch, tmp_path, fake_github):
+    fresh_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+    run("acme/widgets", "--draft", str(tmp_path / "d"))
+    assert {r.method for r in fake_github.requests} == {"GET"}

@@ -52,6 +52,7 @@ reply always come first.
 uv run linus ready you/widgets                      # public repo: no token, no keys, no Docker
 uv run linus ready you/widgets --promise 2d         # your reply promise (saved; default 72h)
 uv run linus ready you/widgets --draft ../widgets   # starter files to review and commit yourself
+uv run linus ready you/widgets --pr                 # or: the same files as a draft PR, with your token
 uv run linus ready you/widgets --all                # every check, with how Linus knows
 ```
 
@@ -84,8 +85,8 @@ Then: reply to @sam on #25 "Fix parse_duration to support seconds" · add a lice
   no reply from a maintainer, owner or collaborator (a stranger's "+1"
   doesn't count). Files in your account's `OWNER/.github` repo count, because
   GitHub shows them on every repo.
-- **Read-only.** GET requests only (at most 35 with a token, 25 without),
-  nothing posted, nothing committed. It writes one file,
+- **Read-only unless you pass `--pr`.** GET requests only (at most 35 with a
+  token, 25 without), nothing posted, nothing committed. It writes one file,
   `.linus/repos/<repo>/ready.json`, which `linus status` reads.
 - **`--draft DIR`** fills short starter files (CONTRIBUTING with your real
   test and install commands, issue and PR templates, SECURITY, a tests
@@ -93,6 +94,12 @@ Then: reply to @sam on #25 "Fix parse_duration to support seconds" · add a lice
   different repo, and never commits: you review them and commit them under
   your name. It doesn't write a LICENSE or code of conduct (use GitHub's
   license picker, which fills in your name and year).
+- **`--pr`** is for when git is the hard part: the same files as one commit on
+  a new `linus/starter-files` branch, with a **draft** pull request opened
+  with your `GITHUB_TOKEN`, so the PR and commit are yours. The PR lists any
+  `TODO(you)` lines to fill in before you merge. Run it again and it links the
+  open PR instead of opening another. If your token can't add workflow files,
+  it leaves `tests.yml` out and says so.
 - **`--verify`** runs the test suite on a clean checkout of the default branch
   in Linus's sandbox, with no network (needs Docker and `make setup`; repos
   with dependencies need `linus init` first).

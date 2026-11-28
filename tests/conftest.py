@@ -113,6 +113,25 @@ class FakeGitHub:
             path, text = repo["readme"]
             return ok({"path": path, "size": len(text.encode()), "encoding": "base64",
                        "content": base64.b64encode(text.encode()).decode()})
+        if m := re.match(r"^/git/ref/heads/(.+)$", rest):
+            branches = repo.setdefault("branches", {"main": "sha-main"})
+            if m.group(1) not in branches:
+                return httpx.Response(404, json={"message": "Not Found"})
+            return ok({"ref": f"refs/heads/{m.group(1)}", "object": {"sha": branches[m.group(1)]}})
+        if m := re.match(r"^/git/commits/([^/]+)$", rest):
+            return ok({"sha": m.group(1), "tree": {"sha": f"tree-of-{m.group(1)}"}})
+        if rest == "/git/trees" and method == "POST":
+            repo.setdefault("trees", []).append(body)
+            return ok({"sha": f"tree{len(repo['trees'])}"}, 201)
+        if rest == "/git/commits" and method == "POST":
+            repo.setdefault("commits", []).append(body)
+            return ok({"sha": f"commit{len(repo['commits'])}"}, 201)
+        if rest == "/git/refs" and method == "POST":
+            paths = [e["path"] for e in repo["trees"][-1]["tree"]]
+            if repo.get("deny_workflows") and any(p.startswith(".github/workflows/") for p in paths):
+                return httpx.Response(404, json={"message": "Resource not accessible by integration"})
+            repo.setdefault("branches", {"main": "sha-main"})[body["ref"].removeprefix("refs/heads/")] = body["sha"]
+            return ok({"ref": body["ref"], "object": {"sha": body["sha"]}}, 201)
         if rest in ("/releases", "/tags"):
             return ok(repo.get(rest[1:], []))
         if rest == "/private-vulnerability-reporting":
@@ -145,7 +164,8 @@ class FakeGitHub:
                         "created_at": "2026-10-12T10:00:00Z"}
                 if rest == "/pulls":
                     item |= {"pull_request": {}, "head": {"ref": body["head"], "sha": body.get("sha", "")},
-                             "base": {"ref": body["base"], "sha": ""}}
+                             "base": {"ref": body["base"], "sha": ""}, "draft": body.get("draft", False),
+                             "state": "open"}
                 repo["next"] += 1
                 repo["issues"].append(item)
                 return ok(item, 201)
@@ -158,6 +178,8 @@ class FakeGitHub:
                 items = [i for i in items if q["labels"] in {lb["name"] for lb in i["labels"]}]
             if "creator" in q:
                 items = [i for i in items if i["user"]["login"] == q["creator"]]
+            if "head" in q:
+                items = [i for i in items if i.get("head", {}).get("ref") == q["head"].split(":", 1)[-1]]
             return ok(items)
         if m := re.match(r"^/issues/(\d+)$", rest):
             issue = self._issue(repo, int(m.group(1)))

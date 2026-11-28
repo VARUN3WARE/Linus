@@ -236,3 +236,73 @@ def write(directory: Path, rendered: dict[str, str], repo: str) -> tuple[list[st
             continue
         written.append(rel)
     return written, skipped
+
+
+# -- --pr: the same drafts as one commit on a branch, with a draft pull request ----------------
+
+PR_BRANCH = "linus/starter-files"
+PR_TITLE = "Add starter files for contributors"
+WORKFLOW = ".github/workflows/tests.yml"
+
+
+class PullRequestError(Exception):
+    """The pull request couldn't be opened; nothing half-done was left behind that matters."""
+
+
+def open_pull_request(gh, snap: launchpad.Snapshot, rendered: dict[str, str]) -> dict:
+    """Commit `rendered` to a new branch and open a draft PR, with the caller's
+    token (so it's theirs). Returns {"url", "number", "files", "created", "left_out"}.
+    If a starter-files PR is already open, returns it instead of opening another."""
+    from linus.github import GitHubError
+
+    repo, base = snap.repo, snap.default_branch
+    owner = repo.split("/")[0]
+    open_prs = gh.get(f"/repos/{repo}/pulls", state="open", head=f"{owner}:{PR_BRANCH}")
+    if open_prs:
+        pr = open_prs[0]
+        return {"url": pr["html_url"], "number": pr["number"], "files": [], "created": False, "left_out": []}
+    if not rendered:
+        raise PullRequestError("nothing to add: the repo already has every starter file")
+    if snap.empty:
+        raise PullRequestError("the repo is empty: push a first commit, then run --pr again")
+    if gh.exists(f"/repos/{repo}/git/ref/heads/{PR_BRANCH}"):
+        raise PullRequestError(f"a branch named {PR_BRANCH} already exists without an open PR; merge or "
+                               "delete it, then run --pr again")
+    head = gh.get(f"/repos/{repo}/git/ref/heads/{base}")["object"]["sha"]
+    base_tree = gh.get(f"/repos/{repo}/git/commits/{head}")["tree"]["sha"]
+
+    def commit(files: dict[str, str]) -> str:
+        tree = gh.post(f"/repos/{repo}/git/trees", {
+            "base_tree": base_tree,
+            "tree": [{"path": p, "mode": "100644", "type": "blob", "content": t} for p, t in sorted(files.items())],
+        })
+        made = gh.post(f"/repos/{repo}/git/commits", {
+            "message": PR_TITLE + "\n\n" + "\n".join(f"- {p}" for p in sorted(files)),
+            "tree": tree["sha"], "parents": [head]})
+        gh.post(f"/repos/{repo}/git/refs", {"ref": f"refs/heads/{PR_BRANCH}", "sha": made["sha"]})
+        return made["sha"]
+
+    files, left_out = dict(rendered), []
+    try:
+        commit(files)
+    except GitHubError as exc:
+        # Adding a workflow needs the token's workflow permission; try once without it.
+        if WORKFLOW not in files or exc.status not in (403, 404, 422):
+            raise
+        files.pop(WORKFLOW)
+        left_out.append(WORKFLOW)
+        if not files:
+            raise PullRequestError("your token can't add workflow files; use --draft DIR to get tests.yml") from exc
+        commit(files)
+    todo = sorted(p for p, t in files.items() if "TODO(you)" in t)
+    body = ["Starter files drafted by `linus ready` from this repo's own commands. Review every file before "
+            "merging; nothing here was written by a model.", "", "Files:"]
+    body += [f"- `{p}`" for p in sorted(files)]
+    if todo:
+        body += ["", "Before merging, fill in the `TODO(you)` lines in: " + ", ".join(f"`{p}`" for p in todo)]
+    if left_out:
+        body += ["", f"Left out: `{WORKFLOW}` (the token can't add workflow files)."]
+    pr = gh.post(f"/repos/{repo}/pulls", {"title": PR_TITLE, "head": PR_BRANCH, "base": base,
+                                          "body": "\n".join(body), "draft": True})
+    return {"url": pr.get("html_url", ""), "number": pr["number"], "files": sorted(files), "created": True,
+            "left_out": left_out}
