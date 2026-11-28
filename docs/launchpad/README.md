@@ -77,3 +77,24 @@ now, measured against it:
 - A CI line with a `${{ matrix }}` expression is shown as the tool's plain command
   (`tox`), since it only works inside CI.
 - A workflow Linus didn't read makes CI ?, not ✗.
+
+## Usability test
+
+After the build, an agent played a student with a first open-source Python
+project. It used `ready`, `--draft`, `pulse`, `triage` and `facts` on a
+simulated repo at day 0, at one week and at one month, and on real repos. It
+read only the README section. What it found, and what changed:
+
+| Finding | Change |
+|---|---|
+| Day 0 showed 13 ✗ at once; four of them were fixed by one `--draft` run | Two or more ✗ from missing starter files become one next step |
+| `verify` stayed ? on every run; ✓ for "no bounty on good first issues" with no issues at all | Checks that don't apply yet are left out of the counts |
+| `ready`, `pulse` and `facts` seemed to disagree about the last 90 days | `ready` says "open issues or PRs from others", lists old open items that never got a comment, and says which PRs the merged count covers |
+| Fixes promised a tests.yml and "your real test command" the draft didn't have | Those words appear only when true |
+| Jargon: "outside", "OSI", "reply promise", "gate", `[studies]`, `!`, check ids, the model-key line | Plain words, a ✓/✗/? legend, "(research)", "Note:" |
+| A pasted `https://github.com/OWNER/REPO` link was refused | Links work in ready, pulse, triage and facts |
+| No help choosing among several PRs for the same issue | `triage` groups them, nothing-found first |
+| `pulse` on day 0 read as a failure ("none answered") | "nobody has asked anything yet" |
+
+Not changed: per-gate counts stay ✓/✗ rather than "3 of 8 done". The CEO's
+memo ruled out anything that reads as a score.
