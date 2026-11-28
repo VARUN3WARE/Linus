@@ -1171,7 +1171,9 @@ def triage_cmd(
                       "side:")
         for p in group["prs"]:
             opened = launchpad._time(p["created_at"])
-            facts_ = [p["level"], f"CI {p['ci'] or '?'}", "adds tests" if p["adds_tests"] else "no test changes",
+            ci = p["ci"] or "?"
+            facts_ = [p["level"], ci if ci == "no CI results" else f"CI {ci}",
+                      "adds tests" if p["adds_tests"] else "no test changes",
                       f"{p['code_lines']} code lines"]
             if opened:
                 facts_.append(f"opened {launchpad.ago((now - opened).total_seconds() / 3600)}")
