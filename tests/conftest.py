@@ -44,7 +44,7 @@ class FakeGitHub:
                 "html_url": f"https://github.com/{full}/{'pull' if pr else 'issues'}/{n}",
                 "created_at": created_at or "2026-11-20T10:00:00Z"}
         if pr:
-            item |= {"pull_request": {}, "merged_at": merged_at, "head": {"ref": f"pr-{n}", "sha": ""},
+            item |= {"pull_request": {}, "merged_at": merged_at, "head": {"ref": f"pr-{n}", "sha": f"sha-{n}"},
                      "base": {"ref": "main", "sha": ""}}
         repo["next"] += 1
         repo["issues"].append(item)
@@ -140,6 +140,8 @@ class FakeGitHub:
             return ok({"ref": body["ref"], "object": {"sha": body["sha"]}}, 201)
         if re.match(r"^/compare/[^/]+$", rest):
             return ok(repo.get("compare", {"ahead_by": 0}))
+        if m := re.match(r"^/commits/([^/]+)/check-runs$", rest):
+            return ok(repo.get("check_runs", {}).get(m.group(1), {"total_count": 0, "check_runs": []}))
         if rest == "/contributors":
             return ok(repo.get("contributors", []))
         if rest in ("/releases", "/tags"):

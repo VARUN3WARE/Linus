@@ -1164,11 +1164,25 @@ def triage_cmd(
             console.print(f"    [dim]{escape(' · '.join(f['notes']))}[/]")
     if not result["findings"]:
         console.print("No open pull requests from others.")
-    if result["same_issue"]:
+    now = datetime.now(timezone.utc)
+    for issue, group in result["choosing"].items():
         console.print()
-        console.print("[bold]Several PRs fix the same issue[/] (listed with nothing-found first):")
-        for issue, numbers in result["same_issue"].items():
-            console.print(f"  #{issue}: " + ", ".join(f"#{n}" for n in numbers))
+        console.print(f"[bold]#{issue} has {len(group['prs'])} open PRs.[/] Linus doesn't pick; the facts side by "
+                      "side:")
+        for p in group["prs"]:
+            opened = launchpad._time(p["created_at"])
+            facts_ = [p["level"], f"CI {p['ci'] or '?'}", "adds tests" if p["adds_tests"] else "no test changes",
+                      f"{p['code_lines']} code lines"]
+            if opened:
+                facts_.append(f"opened {launchpad.ago((now - opened).total_seconds() / 3600)}")
+            if p["first_timer"]:
+                facts_.append("first PR here")
+            console.print(f"  #{p['number']} @{escape(p['author'])}  " + " · ".join(facts_))
+        first = group["review_first"]
+        console.print(f"  Review first: #{first} (order: {triage.CHOICE_RULE})")
+        gfi = f"https://github.com/{result['repo']}/labels/good%20first%20issue"
+        console.print(f'  To the others, once you merge one (change #{first} if you merge another): "Thanks for '
+                      f'working on #{issue}! We merged #{first} for it. Want to pick another? {gfi}"')
     if result["unchecked"]:
         console.print(f"\n[yellow]![/] {len(result['unchecked'])} more not checked (call limit"
                       + ("" if gh.authenticated else "; a GITHUB_TOKEN raises it") + ")")

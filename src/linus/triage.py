@@ -46,6 +46,10 @@ class Finding:
     notes: list = field(default_factory=list)     # neutral context: links an issue, adds tests ...
     readings: dict = field(default_factory=dict)  # JEV probabilities, if asked
     partial: bool = False                         # some files had no patch (binary or too large)
+    created_at: str = ""
+    adds_tests: bool = False
+    code_lines: int = 0
+    ci: str = ""                                  # passed / failed / running / no CI results / ? (only when compared)
 
 
 def build_diff(files: list[dict]) -> tuple[str, list[FileChange], bool]:
@@ -97,6 +101,9 @@ def assess(pr: dict, files: list[dict]) -> Finding:
         look.append("some files have no diff GitHub will show (binary or too large); check them by hand")
     finding.reasons = skip + look
     finding.level = SKIP if skip else LOOK if look else REVIEW
+    finding.created_at = pr.get("created_at", "")
+    finding.code_lines = code_lines
+    finding.adds_tests = any(ANY_TEST_FILE.search(c.path) and c.status != "D" for c in changes) and not s.removed_tests
     issues = linked_issues(text)
     finding.notes = [n for n in (
         "first PR here" if finding.first_timer else "",
@@ -168,6 +175,31 @@ def group_signals(findings: list[Finding], outside: list[dict]) -> None:
                                f"link #{issue}")
 
 
+CI_BAD = {"failure", "timed_out", "cancelled", "action_required", "startup_failure"}
+
+
+def ci_state(data: dict) -> str:
+    """passed / failed / running / no CI results, from a commit's check runs."""
+    runs = data.get("check_runs") or []
+    if not runs:
+        return "no CI results"
+    if any(r.get("status") != "completed" for r in runs):
+        return "running"
+    if any(r.get("conclusion") in CI_BAD for r in runs):
+        return "failed"
+    return "passed"
+
+
+CHOICE_RULE = "nothing found, CI passed, adds tests, then oldest"
+
+
+def choose(findings: list[Finding]) -> list[Finding]:
+    """PRs for one issue in review order, by a stated rule, not a verdict."""
+    level = {REVIEW: 0, LOOK: 1, SKIP: 2}
+    ci = {"passed": 0, "no CI results": 1, "running": 2, "?": 3, "": 3, "failed": 4}
+    return sorted(findings, key=lambda f: (level[f.level], ci.get(f.ci, 3), not f.adds_tests, f.created_at, f.number))
+
+
 def run(gh: GitHub, repo: str, *, jev=None, max_calls: int | None = None) -> dict:
     """Every open outside PR, oldest first, within the call ceiling."""
     start = gh.calls
@@ -208,15 +240,30 @@ def run(gh: GitHub, repo: str, *, jev=None, max_calls: int | None = None) -> dic
     group_signals(findings, outside)
     order = {SKIP: 0, LOOK: 1, REVIEW: 2}
     findings.sort(key=lambda f: (order[f.level], f.number))
-    shared = {}
+    shared: dict[int, list[Finding]] = {}
     for f in findings:
         for issue in linked_issues(next((f"{p.get('title', '')}\n{p.get('body') or ''}" for p in outside
                                          if p["number"] == f.number), ""))[:3]:
             shared.setdefault(issue, []).append(f)
-    order_of = {SKIP: 2, LOOK: 1, REVIEW: 0}
-    same_issue = {str(issue): [x.number for x in sorted(fs, key=lambda x: (order_of[x.level], x.number))]
-                  for issue, fs in sorted(shared.items()) if len(fs) > 1}
+    groups = {issue: fs for issue, fs in sorted(shared.items()) if len(fs) > 1}
+    # CI results only for PRs competing for the same issue, inside the same call ceiling.
+    heads = {p["number"]: (p.get("head") or {}).get("sha", "") for p in outside}
+    for f in {f.number: f for fs in groups.values() for f in fs}.values():
+        if gh.calls - start >= budget or not heads.get(f.number):
+            f.ci = "?"
+            continue
+        try:
+            f.ci = ci_state(gh.get(f"/repos/{repo}/commits/{heads[f.number]}/check-runs", per_page=100) or {})
+        except GitHubError:
+            f.ci = "?"
+    same_issue = {str(issue): [x.number for x in choose(fs)] for issue, fs in groups.items()}
+    choosing = {str(issue): {"review_first": choose(fs)[0].number,
+                             "prs": [{"number": x.number, "author": x.author, "level": x.level, "ci": x.ci,
+                                      "adds_tests": x.adds_tests, "code_lines": x.code_lines,
+                                      "created_at": x.created_at, "first_timer": x.first_timer}
+                                     for x in choose(fs)]}
+                for issue, fs in groups.items()}
     return {"repo": repo, "open_outside": len(outside), "maintainer_prs": len(pulls) - len(outside),
-            "same_issue": same_issue,
+            "same_issue": same_issue, "choosing": choosing,
             "findings": [asdict(f) for f in findings], "unchecked": unchecked, "errors": errors,
             "truncated": len(pulls) >= 100, "calls": gh.calls - start, "rate_remaining": gh.rate_remaining}

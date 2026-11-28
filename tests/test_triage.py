@@ -118,3 +118,51 @@ def test_regular_contributors_stacking_prs_are_not_flagged():
     findings = [triage.assess(p, HONEST) for p in prs]
     triage.group_signals(findings, prs)
     assert all(x.level == triage.REVIEW for x in findings)
+
+
+# -- round 2: choosing among PRs that fix the same issue ---------------------------------------------
+
+def _same_issue_repo(fake):
+    repo = fake.add_repo("acme/widgets")
+    a = fake.add_issue("acme/widgets", "Fix #12 properly", "amy", "FIRST_TIME_CONTRIBUTOR", pr=True, body="Fixes #12",
+                       created_at="2026-11-20T00:00:00Z")
+    b = fake.add_issue("acme/widgets", "Fix #12 quickly", "ben", "NONE", pr=True, body="Fixes #12",
+                       created_at="2026-11-19T00:00:00Z")
+    c = fake.add_issue("acme/widgets", "Fix #12 and deps", "cy", "NONE", pr=True, body="Fixes #12",
+                       created_at="2026-11-18T00:00:00Z")
+    solo = fake.add_issue("acme/widgets", "Fix #4", "dee", "NONE", pr=True, body="Fixes #4")
+    repo["pr_files"] = {a["number"]: HONEST, b["number"]: HONEST[:1], solo["number"]: HONEST,
+                        c["number"]: HONEST + [f("pyproject.toml", "@@ -1 +1 @@\n-a\n+b\n")]}
+    repo["check_runs"] = {f"sha-{a['number']}": {"check_runs": [{"status": "completed", "conclusion": "success"}]},
+                          f"sha-{b['number']}": {"check_runs": [{"status": "completed", "conclusion": "failure"}]}}
+    return a, b, c
+
+
+def test_same_issue_prs_side_by_side_in_a_stated_order(fake_github):
+    a, b, c = _same_issue_repo(fake_github)
+    result = triage.run(fake_github.client(), "acme/widgets")
+    group = result["choosing"]["12"]
+    assert [p["number"] for p in group["prs"]] == [a["number"], b["number"], c["number"]]
+    assert group["review_first"] == a["number"]
+    cis = {p["number"]: p["ci"] for p in group["prs"]}
+    assert cis == {a["number"]: "passed", b["number"]: "failed", c["number"]: "no CI results"}
+    assert "4" not in result["choosing"]  # one PR for #4: nothing to choose
+    assert {r.method for r in fake_github.requests} == {"GET"}
+
+
+def test_no_budget_left_means_ci_unknown_and_no_extra_calls(fake_github):
+    _same_issue_repo(fake_github)
+    result = triage.run(fake_github.client(), "acme/widgets", max_calls=6)  # repo + list + 4 files
+    assert {p["ci"] for p in result["choosing"]["12"]["prs"]} == {"?"}
+    assert not any("check-runs" in r.url.path for r in fake_github.requests)
+
+
+def test_choice_cli_output(monkeypatch, tmp_path, fake_github):
+    a, *_ = _same_issue_repo(fake_github)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LINUS_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(cli, "_ready_client", lambda settings: fake_github.client())
+    out = " ".join(CliRunner().invoke(cli.app, ["triage", "acme/widgets"]).output.split())
+    assert "#12 has 3 open PRs. Linus doesn't pick" in out
+    assert f"Review first: #{a['number']} (order: nothing found, CI passed, adds tests, then oldest)" in out
+    assert f"We merged #{a['number']} for it" in out
