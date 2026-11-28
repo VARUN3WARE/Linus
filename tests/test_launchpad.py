@@ -475,3 +475,35 @@ def test_a_typescript_repo_is_checked_in_its_own_terms():
     assert "    npm ci" in rendered["CONTRIBUTING.md"] and "    npm test" in rendered["CONTRIBUTING.md"]
     assert "- Node version:" in rendered[".github/ISSUE_TEMPLATE/bug_report.md"]
     assert ".github/workflows/tests.yml" not in rendered  # the workflow draft is pytest-only
+
+
+# Regressions from dogfooding JS/TS, Rust and Go repos.
+
+def test_short_taglines_and_html_pitches_count_as_an_opening():
+    chalk = ('<h1 align="center">\n\t<img width="320" src="media/logo.svg" alt="Chalk">\n</h1>\n\n'
+             "> Terminal string styling done right\n\n## Install\n\n```sh\nnpm install chalk\n```\n")
+    zod = ('<p align="center">\n  <img src="logo.svg" alt="Zod logo" />\n  <h1 align="center">Zod</h1>\n'
+           '  <p align="center">\n    TypeScript-first schema validation with static type inference\n    <br/>\n'
+           "  </p>\n</p>\n\n## Installation\n")
+    for readme in (chalk, zod):
+        assert assess(healthy(readme_text=readme), now=NOW).check("readme-intro").outcome == PASS
+
+
+def test_rust_and_go_install_snippets_count():
+    serde = ("# serde\n\nSerde is a framework for serializing Rust data structures.\n\n"
+             "```toml\n[dependencies]\nserde = \"1.0\"\n```\n")
+    rust = healthy(readme_text=serde, paths=["Cargo.toml", "src/lib.rs", "README.md"], language="Rust")
+    assert assess(rust, now=NOW).check("readme-install").outcome == PASS
+    tea = ("# Bubble Tea\n\nThe fun, functional and stateful way to build terminal apps.\n\n## Tutorial\n\n"
+           "```go\nimport tea \"charm.land/bubbletea/v2\"\n```\n")
+    go = healthy(repo="charmbracelet/bubbletea", readme_text=tea, paths=["go.mod", "tea.go", "README.md"],
+                 language="Go")
+    assert assess(go, now=NOW).check("readme-install").outcome == PASS
+
+
+def test_system_package_installs_are_not_usage_examples():
+    readme = ("# rg\n\nripgrep searches your files for a pattern, quickly and recursively.\n\n## Installation\n\n"
+              "```\n$ sudo port install ripgrep\n```\n")
+    report = assess(healthy(readme_text=readme), now=NOW)
+    assert report.check("readme-install").outcome == PASS
+    assert report.check("readme-usage").outcome == FAIL

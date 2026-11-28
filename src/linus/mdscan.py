@@ -130,8 +130,8 @@ def _link_only(line: str) -> bool:
     return not re.search(r"\w", rest)
 
 
-def intro_paragraph(text: str) -> str | None:
-    """The first prose paragraph of 8+ words before the first `## `, on one line; shorter
+def intro_paragraph(text: str, min_words: int = 8) -> str | None:
+    """The first prose paragraph of `min_words`+ words before the first `## `, on one line; shorter
     ones are passed over. Headings, code, HTML blocks (a `<` line to the next blank),
     link-only lines, list items and table rows are never prose; `> ` quotes are."""
     lines = text.splitlines()
@@ -145,7 +145,7 @@ def intro_paragraph(text: str) -> str | None:
         in_html = bool(line) and (in_html or line.startswith("<"))
         if not line or in_html or (i < stop and skip[i]) or _link_only(line) \
                 or LIST_ITEM.match(line) or line.startswith("|"):
-            if len(re.findall(r"\S*\w\S*", " ".join(para))) >= 8:  # words, not bare punctuation
+            if len(re.findall(r"\S*\w\S*", " ".join(para))) >= min_words:  # words, not bare punctuation
                 return " ".join(para)
             para = []
         else:

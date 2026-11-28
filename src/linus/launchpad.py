@@ -306,8 +306,13 @@ def _trim_reply(r: dict, kind: str) -> dict:
 
 
 def _workflow_order(path: str) -> tuple:
+    """Workflows most likely to run the tests first (only two are read)."""
     name = path.rsplit("/", 1)[-1].lower()
-    return (not any(word in name for word in ("test", "ci", "python", "main")), path)
+    for rank, words in enumerate((("test",), ("ci", "check", "build"), ("main", "python", "node", "rust", "go",
+                                                                        "linux", "unit", "pr", "push"))):
+        if any(word in name for word in words):
+            return (rank, path)
+    return (9, path)
 
 
 def gather(gh: GitHub, repo: str, *, now: datetime, max_calls: int | None = None,
@@ -515,9 +520,12 @@ def code_blocks(text: str) -> list[str]:
 
 
 INSTALL_LINE = re.compile(
-    r"^\s*(\$\s*)?(python3? -m pip install|pip3? install|pipx install|uv (pip install|add|tool install)|"
-    r"poetry add|conda install|mamba install|brew install|cargo install|go install|npm (i|install)|"
-    r"docker (run|pull)|git clone)\b", re.M)
+    r"^\s*(\$\s*|>\s*)?(sudo\s+)?(python3? -m pip install|pip3? install|pipx install|uv (pip install|add|tool install)|"
+    r"poetry add|conda install|mamba install|brew install|port install|apt(-get)? install|dnf install|"
+    r"yum install|pacman -S|winget install|choco install|scoop install|nix-env -i|nix profile install|"
+    r"cargo (install|add)|go (install|get)|(npm|pnpm|yarn|bun) (i|install|add)|deno add|gem install|"
+    r"composer require|dotnet add package|docker (run|pull)|git clone)\b"
+    r"|^\s*\[(dev-)?dependencies\]", re.M)  # a Cargo.toml [dependencies] snippet is how crates install
 
 
 def _section_with_block(text: str, heading: re.Pattern) -> tuple[str, str] | None:
@@ -532,6 +540,19 @@ def _section_with_block(text: str, heading: re.Pattern) -> tuple[str, str] | Non
         blocks = code_blocks("\n".join(lines[line:end - 1]))
         if blocks:
             return title.strip(), _first_line(blocks[0])
+    return None
+
+
+def html_intro(text: str) -> str | None:
+    """A one-line pitch inside the HTML header many READMEs open with (a centred
+    <p> under a logo), when there's no Markdown paragraph: 4+ words of text."""
+    head = re.split(r"(?m)^##\s", text, maxsplit=1)[0]
+    for chunk in re.split(r"<br\s*/?>|</p>|</h\d>|\n\s*\n", head):
+        words = re.sub(r"<[^>]+>", " ", chunk)
+        words = re.sub(r"!\[[^\]]*\]\([^)]*\)|\[!\[.*?\]\(.*?\)\]\(.*?\)", " ", words)
+        line = " ".join(words.split())
+        if len(re.findall(r"[A-Za-z]\w+", line)) >= 4 and not line.startswith(("#", "[", "|")):
+            return line
     return None
 
 
@@ -662,7 +683,7 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
                 add(check_id, "find", UNKNOWN, f"{snap.readme_path} isn't Markdown; Linus reads Markdown only")
         else:
             h1 = next((t for lvl, t, _ in mdscan.headings(text) if lvl == 1), None)
-            intro = mdscan.intro_paragraph(text)
+            intro = mdscan.intro_paragraph(text, min_words=4) or html_intro(text)
             if intro:
                 # A logo in place of a `# title` is common in well-run repos; the opening is what counts.
                 add("readme-intro", "find", PASS, f"H1 '{shorten(h1, 60)}' and an opening paragraph" if h1
@@ -675,6 +696,10 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
             install = user_install(snap)
             blocks = code_blocks(text)
             anywhere = next((m.group(0).strip() for b in blocks if (m := INSTALL_LINE.search(b))), None)
+            if not anywhere and ecosystem(snap) == "go":
+                # In Go the import is the install (`go mod tidy` fetches it).
+                module = re.compile(r'"[^"\s]*/' + re.escape(name.lower()) + r'(/v\d+)?"')
+                anywhere = next((f"import {m.group(0)}" for b in blocks if (m := module.search(b.lower()))), None)
             if found := _section_with_block(text, INSTALL_HEADING):
                 add("readme-install", "find", PASS, f'"## {found[0]}" with a `{shorten(found[1], 50)}` block')
             elif anywhere:
