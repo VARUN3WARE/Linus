@@ -200,8 +200,9 @@ def _source(settings: Settings, github: str | None = None, period: str | None = 
     if github:
         period = _period(period)
         try:
-            return GitHubSource(github, settings, period, demo_authors,
-                                issue_labels=policy.issue_labels if policy else ("bounty",))
+            # Issues with unpaid labels are read too, so cold_start can see every linked issue.
+            labels = tuple(dict.fromkeys((*policy.issue_labels, *policy.unpaid_labels))) if policy else ("bounty",)
+            return GitHubSource(github, settings, period, demo_authors, issue_labels=labels)
         except ValueError as exc:
             console.print(f"[red]{exc}[/]")
             raise typer.Exit(1) from exc
@@ -815,23 +816,33 @@ def payouts(
 
 # -- starting a project: linus ready ----------------------------------------------------
 
+def _write_client(settings: Settings) -> GitHub:
+    """The client for `ready --pr`'s writes: no redirects (a POST must not turn into a GET)."""
+    return GitHub(settings.github_token)
+
+
 def _ready_client(settings: Settings) -> GitHub:
     """The GitHub client for `ready` (a seam for tests). GET only, so it follows
     redirects: a renamed repo still opens."""
     return GitHub(settings.github_token, follow_redirects=True)
 
 
-def _bounty_rules(settings: Settings, repo: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """(labels that mean money, labels that stay unpaid) from the rules `init` wrote, if any."""
+def _bounty_rules(settings: Settings, snap: launchpad.Snapshot) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(labels that mean money, labels that stay unpaid), from the rules `close` would use:
+    the repo's published .github/bounty.yml first, else the copy `init` wrote."""
     labels, unpaid = {BOUNTY_LABEL[0]}, set()
-    local = repos.home(settings.state_dir, repo) / "bounty.yml"
-    if local.exists():
-        try:
+    try:
+        if REPO_RULES in snap.files:
+            rules = parse(snap.files[REPO_RULES].encode(), f"{snap.repo}:{REPO_RULES}")
+        elif (local := repos.home(settings.state_dir, snap.repo) / "bounty.yml").exists():
             rules = load_policy(local)
-            labels |= set(rules.issue_labels)
-            unpaid |= set(rules.unpaid_labels)
-        except (PolicyError, OSError):
-            pass  # a broken local rules file is `close`'s problem to report, not `ready`'s
+        else:
+            rules = None
+    except (PolicyError, OSError):
+        rules = None  # broken rules are `close`'s to report; `ready` just won't assume protection
+    if rules:
+        labels |= set(rules.issue_labels)
+        unpaid |= set(rules.unpaid_labels)
     return tuple(sorted(labels)), tuple(sorted(unpaid))
 
 
@@ -945,7 +956,7 @@ def ready(
     else:
         snap_note = ""
     hours, is_default = _promise(settings, snap.repo, promise)  # saved under GitHub's spelling of the name
-    bounty_labels, unpaid_labels = _bounty_rules(settings, snap.repo)
+    bounty_labels, unpaid_labels = _bounty_rules(settings, snap)
     rep = launchpad.assess(snap, promise_hours=hours, now=now, bounty_labels=bounty_labels,
                            unpaid_labels=unpaid_labels, promise_is_default=is_default)
     if snap_note:
@@ -972,7 +983,7 @@ def ready(
     opened, pr_error = None, ""
     if pr:
         try:
-            opened = drafts.open_pull_request(gh, snap, drafts.render(snap, rep))
+            opened = drafts.open_pull_request(_write_client(settings), snap, drafts.render(snap, rep))
         except (drafts.PullRequestError, GitHubError) as exc:
             pr_error = str(exc)
     if as_json:
@@ -1011,6 +1022,8 @@ def ready(
         if pr_error:
             console.print(f"[red]No pull request opened:[/] {escape(pr_error)}")
             raise typer.Exit(1)
+        elif opened.get("nothing_to_add"):
+            console.print("No pull request needed: the repo already has every starter file Linus drafts.")
         elif opened["created"]:
             console.print(f"[bold]Opened a draft pull request[/] with {', '.join(opened['files'])}: "
                           f"{opened['url']}")

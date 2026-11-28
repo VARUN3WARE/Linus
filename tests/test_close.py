@@ -342,10 +342,37 @@ def _cold(tmp_path, monkeypatch, **rules):
 
 
 def test_good_first_issues_stay_unpaid_before_any_spend(tmp_path, monkeypatch):
+    from linus.source import Issue
     close, asked = _cold(tmp_path, monkeypatch, unpaid_labels=("good first issue",))
-    issue = types.SimpleNamespace(number=7, labels=("bounty", "Good First Issue"))
-    verdict, reason = close._gate(_pr(1, author="newdev"), issue, {})
+    close.source.issues = {7: Issue(7, "x", "", ("bounty", "Good First Issue")), 2: Issue(2, "y", "", ("bounty",))}
+    verdict, reason = close._gate(_pr(1, author="newdev", issue=7), close.source.issues[7], {})
     assert verdict == "reject" and "#7, a good first issue" in reason and asked == []
+
+    # The good first issue listed second, behind a plain bounty issue: still unpaid.
+    second = _pr(1, author="newdev", issue=2)
+    second = second.__class__(**{**second.__dict__, "issue_numbers": (2, 7)})
+    verdict, reason = close._gate(second, close.source.issues[2], {})
+    assert verdict == "reject" and "#7" in reason
+
+
+def test_a_docs_pr_fixing_a_good_first_issue_stays_unpaid(tmp_path, monkeypatch):
+    from linus.source import Issue
+    close, asked = _cold(tmp_path, monkeypatch, unpaid_labels=("good first issue",))
+    close.source.issues = {5: Issue(5, "typo", "", ("good first issue", "documentation"))}
+    close.source.diffs = {1: "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-a\n+b\n"}
+    close.source.changes = lambda pr: [__import__("linus.source", fromlist=["FileChange"]).FileChange("README.md", "M", 1, 1)]
+    verdict, reason = close._gate(_pr(1, author="newdev", issue=5), None, {})
+    assert verdict == "reject" and "#5, a good first issue" in reason and asked == []
+
+
+def test_a_resume_under_changed_rules_is_refused(tmp_path, monkeypatch):
+    from dataclasses import replace
+    close = _close(tmp_path, monkeypatch, [_pr(1)], run_id="r1")
+    close.store.create_run("r1", "demo/x", "2026-09", 6)
+    close.store.save_item("r1", 1, "gated", None, {"policy_sha256": "old-rules"})
+    close.policy = replace(POLICY, sha256="new-rules")
+    with pytest.raises(ValueError, match="rules changed"):
+        close._check_resumable()
 
 
 def test_first_pr_is_unpaid_until_one_is_merged(tmp_path, monkeypatch):

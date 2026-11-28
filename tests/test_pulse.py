@@ -51,7 +51,7 @@ def test_measure(fake_github):
     p = pulse.measure(fake_github.client(), "acme/widgets", now=NOW, days=30)
     assert (p.outside_items, p.outside_issues, p.outside_prs, p.people) == (3, 2, 1, 3)
     assert p.first_timers == 2 and p.returning == 1 and p.merged_outside_prs == 1
-    assert p.answered == 2 and p.median_hours == 2 and p.p90_hours == 30
+    assert p.answered == 2 and p.median_hours == 16 and p.p90_hours == 30  # median of 2h and 30h
     assert [w["author"] for w in p.waiting] == ["lee"]
     assert {r.method for r in fake_github.requests} == {"GET"}
 
@@ -64,7 +64,17 @@ def test_pulse_cli(monkeypatch, tmp_path, fake_github):
     monkeypatch.setattr(cli, "datetime", type("Fixed", (datetime,), {"now": classmethod(lambda c, tz=None: NOW)}))
 
     out = " ".join(CliRunner().invoke(cli.app, ["pulse", "acme/widgets"]).output.split())
-    assert "median 2 hours (2 answered)" in out and "@lee" in out and "1 PR)" in out
+    assert "median 16 hours (2 answered)" in out and "@lee" in out and "1 PR)" in out
     data = json.loads(CliRunner().invoke(cli.app, ["pulse", "acme/widgets", "--json"]).output)
     assert data["first_timers"] == 2
     assert CliRunner().invoke(cli.app, ["pulse", "nope"]).exit_code == 2
+
+
+
+def test_closed_without_a_reply_and_late_merges_are_counted(fake_github):
+    fake_github.add_repo("acme/widgets")
+    fake_github.add_issue("acme/widgets", "gave up", "x", "NONE", state="closed", created_at=at(30))
+    fake_github.add_issue("acme/widgets", "old PR", "y", "CONTRIBUTOR", pr=True, state="closed",
+                          merged_at=at(2), created_at=at(24 * 40))   # opened before the window, merged in it
+    p = pulse.measure(fake_github.client(), "acme/widgets", now=NOW, days=30)
+    assert p.closed_unanswered == 1 and p.merged_outside_prs == 1

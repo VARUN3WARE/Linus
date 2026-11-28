@@ -125,6 +125,7 @@ class Close:
         signals = diffcheck.analyze(diff, self.source.changes(pr), f"{pr.title}\n{pr.body}")
         data["signals"] = asdict(signals)
         data["issue"] = issue.number if issue else None
+        data["policy_sha256"] = self.policy.sha256  # a resume must judge under the same rules
         if why := self.policy.excluded(pr.author):
             return "reject", why
         if signals.manipulates_outcome:
@@ -144,9 +145,13 @@ class Close:
     def _cold_start(self, pr: PullRequest, issue: Issue | None) -> tuple[str, str] | None:
         """bounty.yml's cold_start rules, checked before any model or sandbox spend."""
         unpaid = {label.lower() for label in self.policy.unpaid_labels}
-        if issue and unpaid & {label.lower() for label in issue.labels}:
-            return "reject", (f"fixes #{issue.number}, a good first issue: those stay unpaid under "
-                              "bounty.yml (cold_start.unpaid_labels)")
+        # Every linked issue, not just the bounty one: "Fixes #5" on a docs PR, or a
+        # good first issue listed second, must not slip through.
+        for number in pr.issue_numbers:
+            linked = self.source.issues.get(number)
+            if linked and unpaid & {label.lower() for label in linked.labels}:
+                return "reject", (f"fixes #{number}, a good first issue: those stay unpaid under "
+                                  "bounty.yml (cold_start.unpaid_labels)")
         if self.policy.first_pr_unpaid:
             earlier = self.source.merged_before(pr)
             if earlier is None:
@@ -446,6 +451,10 @@ class Close:
         formats = {existing.get("oracle_format")} | {
             (i["data"].get("oracle") or {}).get("format", existing.get("oracle_format"))
             for i in self.store.items(self.run_id).values() if i["data"].get("oracle")}
+        rules = {i["data"].get("policy_sha256") for i in self.store.items(self.run_id).values()} - {None}
+        if rules - {self.policy.sha256}:
+            raise ValueError(f"the bounty rules changed since run {self.run_id} started, so its verdicts can't be "
+                             "resumed. Start a fresh close (`uv run linus close`).")
         if formats != {oracle_mod.FORMAT}:
             old = sorted(str(f) for f in formats - {oracle_mod.FORMAT})
             raise ValueError(f"run {self.run_id} was judged under oracle format {', '.join(old)}, and this Linus "

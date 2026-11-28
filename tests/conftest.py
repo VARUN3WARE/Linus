@@ -128,6 +128,10 @@ class FakeGitHub:
         if rest == "/git/commits" and method == "POST":
             repo.setdefault("commits", []).append(body)
             return ok({"sha": f"commit{len(repo['commits'])}"}, 201)
+        if m := re.match(r"^/git/refs/heads/(.+)$", rest):
+            if method == "DELETE":
+                repo.setdefault("branches", {}).pop(m.group(1), None)
+                return httpx.Response(204)
         if rest == "/git/refs" and method == "POST":
             paths = [e["path"] for e in repo["trees"][-1]["tree"]]
             if repo.get("deny_workflows") and any(p.startswith(".github/workflows/") for p in paths):

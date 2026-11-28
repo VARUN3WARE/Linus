@@ -12,6 +12,7 @@ Read-only: GET requests only, inside the same call ceiling as `linus ready`.
 """
 
 import math
+import statistics
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 
@@ -32,13 +33,14 @@ class Pulse:
     outside_issues: int = 0
     outside_prs: int = 0
     people: int = 0
-    first_timers: int = 0
-    returning: int = 0
+    first_timers: int = 0     # people with no merged work here (as GitHub sees them now)
+    returning: int = 0        # people with merged work here (as GitHub sees them now)
     merged_outside_prs: int = 0
     answered: int = 0
     median_hours: float | None = None
     p90_hours: float | None = None
     waiting: list = field(default_factory=list)   # {"number", "author", "title", "url", "age_hours"}
+    closed_unanswered: int = 0                    # closed or merged with no maintainer reply
     unchecked: int = 0
     truncated: bool = False
     calls: int = 0
@@ -83,19 +85,23 @@ def measure(gh: GitHub, repo: str, *, now: datetime, days: int = 30, max_calls: 
                   until=now.isoformat(timespec="seconds"), authenticated=gh.authenticated)
 
     # `since` filters on last update, and anything opened in the window was updated in it.
+    # Newest first (GitHub's default order), so paging stops once a page reaches
+    # items opened before the window; older items only touched recently don't count.
     raw: list[dict] = []
     for page in range(1, PAGES + 1):
         batch = gh.get(f"/repos/{repo}/issues", state="all", since=pulse.since, per_page=100, page=page)
         raw += batch
-        if len(batch) < 100:
+        if len(batch) < 100 or (_time(batch[-1].get("created_at")) or now) < since:
             break
     else:
-        pulse.truncated = True
-    items = []
+        pulse.truncated = (_time(raw[-1].get("created_at")) or now) >= since
+    items, merged = [], 0
     for i in raw:
         trimmed = _trim_item(i)
         trimmed["merged_at"] = (i.get("pull_request") or {}).get("merged_at") or i.get("merged_at")
         trimmed["state"] = i.get("state", "open")
+        if trimmed["is_pr"] and _outside(trimmed) and (_time(trimmed["merged_at"]) or since) > since:
+            merged += 1  # merged in the window, whenever it was opened
         if (opened := _time(trimmed["created_at"])) and opened >= since:
             items.append(trimmed)
     outside = sorted((i for i in items if _outside(i)), key=lambda i: (i["created_at"], i["number"]))
@@ -109,7 +115,7 @@ def measure(gh: GitHub, repo: str, *, now: datetime, days: int = 30, max_calls: 
     pulse.people = len(authors)
     pulse.first_timers = sum(1 for a in authors.values() if a in FIRST_TIMERS)
     pulse.returning = sum(1 for a in authors.values() if a == "CONTRIBUTOR")
-    pulse.merged_outside_prs = sum(1 for i in outside if i["is_pr"] and i.get("merged_at"))
+    pulse.merged_outside_prs = merged
 
     waits = []
     for item in outside:
@@ -135,8 +141,10 @@ def measure(gh: GitHub, repo: str, *, now: datetime, days: int = 30, max_calls: 
             age = (now - _time(item["created_at"])).total_seconds() / 3600
             pulse.waiting.append({"number": n, "author": item["author"], "title": item["title"],
                                   "url": item["url"], "age_hours": round(age, 1)})
+        else:
+            pulse.closed_unanswered += 1
     pulse.answered = len(waits)
-    pulse.median_hours = percentile(waits, 0.5)
+    pulse.median_hours = statistics.median(waits) if waits else None
     pulse.p90_hours = percentile(waits, 0.9)
     pulse.waiting.sort(key=lambda w: -w["age_hours"])
     pulse.calls = gh.calls - start
@@ -159,8 +167,8 @@ def lines(p: Pulse) -> list[tuple[str, str]]:
 
     rows = [("Outside issues and PRs", f"{p.outside_items} ({n(p.outside_issues, 'issue')}, {n(p.outside_prs, 'PR')}) "
                                        f"from {p.people} {'person' if p.people == 1 else 'people'}"),
-            ("First-timers", f"{p.first_timers}"),
-            ("Came back (contributed before)", f"{p.returning}"),
+            ("No merged work here yet", f"{p.first_timers}"),
+            ("Have merged work here", f"{p.returning}"),
             ("Outside PRs merged", f"{p.merged_outside_prs}")]
     if p.answered:
         reply = f"median {duration(p.median_hours)}"
@@ -169,6 +177,8 @@ def lines(p: Pulse) -> list[tuple[str, str]]:
         rows.append(("First maintainer reply", f"{reply} ({p.answered} answered)"))
     else:
         rows.append(("First maintainer reply", "none answered in this window"))
+    if p.closed_unanswered:
+        rows.append(("Closed with no reply", f"{p.closed_unanswered}"))
     if p.waiting:
         oldest = p.waiting[0]
         rows.append(("Still waiting", f"{len(p.waiting)}, oldest {ago(oldest['age_hours'])} "

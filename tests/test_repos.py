@@ -275,3 +275,21 @@ def test_github_history_decides_first_prs(fake_github, tmp_path):
     assert source.merged_before(pr("newdev")) is True
     assert source.merged_before(pr("newdev", created="2026-09-01T00:00:00Z")) is False
     assert source.merged_before(pr("drive-by")) is False
+    # Re-running a past month later gives the same answer: merges after the month don't count.
+    september = GitHubSource("acme/widgets", load_settings(tmp_path / "none.env"), "2026-09",
+                             client=fake_github.client())
+    assert september.merged_before(pr("newdev", created="2026-09-30T12:00:00Z")) is False
+
+
+def test_unreadable_history_is_unknown_and_read_once(fake_github, tmp_path):
+    import re
+    from linus.config import load_settings
+    from linus.source import GitHubSource, PullRequest
+
+    fake_github.add_repo("acme/widgets")
+    fake_github.fail = re.compile(r"/pulls$")
+    source = GitHubSource("acme/widgets", load_settings(tmp_path / "none.env"), "2026-11", client=fake_github.client())
+    pr = PullRequest(9, "fix", "", "newdev", "2026-11-05T00:00:00Z", "b", "h", (1,))
+    assert source.merged_before(pr) is None
+    calls = len(fake_github.requests)
+    assert source.merged_before(pr) is None and len(fake_github.requests) == calls

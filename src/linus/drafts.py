@@ -270,8 +270,11 @@ def open_pull_request(gh, snap: launchpad.Snapshot, rendered: dict[str, str]) ->
     if open_prs:
         pr = open_prs[0]
         return {"url": pr["html_url"], "number": pr["number"], "files": [], "created": False, "left_out": []}
+    if "tree" in snap.unknown:
+        raise PullRequestError("Linus couldn't list the repo's files, so it can't tell which starter files are "
+                               f"missing ({snap.unknown['tree']})")
     if not rendered:
-        raise PullRequestError("nothing to add: the repo already has every starter file")
+        return {"url": "", "number": None, "files": [], "created": False, "left_out": [], "nothing_to_add": True}
     if snap.empty:
         raise PullRequestError("the repo is empty: push a first commit, then run --pr again")
     if gh.exists(f"/repos/{repo}/git/ref/heads/{PR_BRANCH}"):
@@ -299,10 +302,10 @@ def open_pull_request(gh, snap: launchpad.Snapshot, rendered: dict[str, str]) ->
         if WORKFLOW not in files or exc.status not in (403, 404, 422):
             raise
         files.pop(WORKFLOW)
-        left_out.append(WORKFLOW)
         if not files:
             raise PullRequestError("your token can't add workflow files; use --draft DIR to get tests.yml") from exc
-        commit(files)
+        commit(files)  # if this fails too, the real error surfaces
+        left_out.append(WORKFLOW)
     todo = sorted(p for p, t in files.items() if "TODO(you)" in t)
     body = ["Starter files drafted by `linus ready` from this repo's own commands. Review every file before "
             "merging; nothing here was written by a model.", "", "Files:"]
@@ -311,7 +314,20 @@ def open_pull_request(gh, snap: launchpad.Snapshot, rendered: dict[str, str]) ->
         body += ["", "Before merging, fill in the `TODO(you)` lines in: " + ", ".join(f"`{p}`" for p in todo)]
     if left_out:
         body += ["", f"Left out: `{WORKFLOW}` (the token can't add workflow files)."]
-    pr = gh.post(f"/repos/{repo}/pulls", {"title": PR_TITLE, "head": PR_BRANCH, "base": base,
-                                          "body": "\n".join(body), "draft": True})
+    request = {"title": PR_TITLE, "head": PR_BRANCH, "base": base, "body": "\n".join(body), "draft": True}
+    try:
+        try:
+            pr = gh.post(f"/repos/{repo}/pulls", request)
+        except GitHubError as exc:
+            if exc.status != 422 or "draft" not in str(exc).lower():
+                raise
+            pr = gh.post(f"/repos/{repo}/pulls", request | {"draft": False})  # draft PRs need a paid plan on private repos
+    except GitHubError:
+        # Don't leave a branch behind that would block the next run.
+        try:
+            gh.delete(f"/repos/{repo}/git/refs/heads/{PR_BRANCH}")
+        except GitHubError:
+            pass
+        raise
     return {"url": pr.get("html_url", ""), "number": pr["number"], "files": sorted(files), "created": True,
             "left_out": left_out}

@@ -63,6 +63,7 @@ def env(monkeypatch, tmp_path, fake, token="tok"):
     monkeypatch.setenv("GITHUB_TOKEN", token)
     monkeypatch.delenv("JEV_API_KEY", raising=False)
     monkeypatch.setattr(cli, "_ready_client", lambda settings: fake.client(token))
+    monkeypatch.setattr(cli, "_write_client", lambda settings: fake.client(token))
 
 
 def run(*args):
@@ -458,3 +459,58 @@ def test_without_pr_nothing_is_written(monkeypatch, tmp_path, fake_github):
     env(monkeypatch, tmp_path, fake_github)
     run("acme/widgets", "--draft", str(tmp_path / "d"))
     assert {r.method for r in fake_github.requests} == {"GET"}
+
+
+
+def test_a_failed_pr_leaves_no_branch_and_a_rerun_works(monkeypatch, tmp_path, fake_github):
+    repo = fresh_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+    original = fake_github.handle
+
+    def no_pr_create(request):
+        if request.method == "POST" and request.url.path.endswith("/pulls"):
+            import httpx
+            return httpx.Response(403, json={"message": "Resource not accessible by personal access token"})
+        return original(request)
+
+    monkeypatch.setattr(fake_github, "handle", no_pr_create)
+    first = run("acme/widgets", "--pr")
+    assert first.exit_code == 1 and "No pull request opened" in first.flat
+    assert "linus/starter-files" not in repo.get("branches", {})
+
+    monkeypatch.setattr(fake_github, "handle", original)
+    again = run("acme/widgets", "--pr")
+    assert again.exit_code == 0 and "Opened a draft pull request" in again.flat
+
+
+def test_pr_with_nothing_to_add_exits_cleanly(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    env(monkeypatch, tmp_path, fake_github)
+    result = run("acme/widgets", "--pr")
+    assert result.exit_code == 0 and "No pull request needed" in result.flat
+
+
+def test_pr_on_a_truncated_tree_says_why(monkeypatch, tmp_path, fake_github):
+    fresh_repo(fake_github)["truncated"] = True
+    env(monkeypatch, tmp_path, fake_github)
+    result = run("acme/widgets", "--pr")
+    assert result.exit_code == 1 and "couldn't list the repo's files" in result.flat
+
+
+
+def test_published_rules_decide_whether_good_first_issues_are_protected(monkeypatch, tmp_path, fake_github):
+    from linus import policy
+    repo = healthy_repo(fake_github)
+    fake_github.add_issue("acme/widgets", "Tiny fix", "acme", "OWNER", labels=("good first issue", "bounty"),
+                          body="- [ ] do it")
+    # The copy `init` wrote has cold_start; the published one (what `close` reads) doesn't.
+    local = tmp_path / "state" / "repos" / "acme__widgets" / "bounty.yml"
+    local.parent.mkdir(parents=True)
+    local.write_text(policy.starter(100))
+    repo["files"][".github/bounty.yml"] = policy.starter(100).split("cold_start:")[0]
+    env(monkeypatch, tmp_path, fake_github)
+
+    data = json.loads(run("acme/widgets", "--json").output)
+
+    check = next(c for c in data["checks"] if c["id"] == "bounty-on-gfi")
+    assert check["outcome"] == "fail"

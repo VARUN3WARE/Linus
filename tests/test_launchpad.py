@@ -154,7 +154,7 @@ def test_an_overdue_person_comes_before_a_missing_license():
     snap = healthy(license_spdx=None, items=[issue(12, created="2026-11-25T10:00:00Z")], replies={"12": []})
     report = assess(snap, now=NOW)
     assert report.next[0]["kind"] == "person" and report.next[0]["id"] == "waiting:12"
-    assert "their first issue here" in report.next[0]["detail"]
+    assert "no merged work here yet" in report.next[0]["detail"]  # NONE: maybe not their first issue
     assert report.next[1]["id"] == "license"
     assert report.check("waiting").outcome == FAIL
 

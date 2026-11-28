@@ -397,7 +397,8 @@ def gather(gh: GitHub, repo: str, *, now: datetime, max_calls: int | None = None
             snap.defaults_repo, snap.default_paths = defaults, found
 
     wanted = [(repo, find(snap.paths, "pyproject.toml"), "pyproject.toml"),
-              (repo, find(snap.paths, "package.json"), "package.json")]
+              (repo, find(snap.paths, "package.json"), "package.json"),
+              (repo, find(snap.paths, r"\.github/bounty\.yml"), ".github/bounty.yml")]
     for rx in (CONTRIBUTING_RX, COC_RX, SECURITY_RX):
         key, _, _ = locate(snap, rx)
         if key:
@@ -934,7 +935,8 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
         age = (now - opened).total_seconds() / 3600
         waiting.append({"number": item["number"], "kind": "pr" if item["is_pr"] else "issue",
                         "title": item["title"], "author": item["author"],
-                        "first_timer": item["author_association"] in FIRST_TIMERS, "url": item["url"],
+                        "first_timer": item["author_association"] in FIRST_TIMERS,
+                        "association": item["author_association"], "url": item["url"],
                         "created_at": item["created_at"], "age_hours": round(age, 1),
                         "overdue": age > promise_hours})
     waiting.sort(key=lambda w: (w["created_at"], w["number"]))
@@ -989,7 +991,10 @@ def next_steps(checks: list[Check], waiting: list[dict], promise_hours: int = DE
     steps = []
     for w in sorted((w for w in waiting if w["overdue"]), key=lambda w: (w["created_at"], w["number"])):
         kind = "pull request" if w["kind"] == "pr" else "issue"
-        first = f", their first {kind} here" if w["first_timer"] else ""
+        # GitHub's NONE means no merged work here; they may still have filed many issues.
+        association = w.get("association", "NONE" if w["first_timer"] else "")
+        first = (f", their first {kind} here" if association in ("FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR")
+                 else ", no merged work here yet" if association == "NONE" else "")
         steps.append({"kind": "person", "id": f"waiting:{w['number']}",
                       "title": f'reply to @{w["author"]} on #{w["number"]} "{shorten(w["title"], 60)}"',
                       "detail": f"Opened {ago(w['age_hours'])}{first}, no reply from a maintainer yet "
