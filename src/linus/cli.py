@@ -816,8 +816,9 @@ def payouts(
 # -- starting a project: linus ready ----------------------------------------------------
 
 def _ready_client(settings: Settings) -> GitHub:
-    """The GitHub client for `ready` (a seam for tests)."""
-    return GitHub(settings.github_token)
+    """The GitHub client for `ready` (a seam for tests). GET only, so it follows
+    redirects: a renamed repo still opens."""
+    return GitHub(settings.github_token, follow_redirects=True)
 
 
 def _bounty_labels(settings: Settings, repo: str) -> tuple[str, ...]:
@@ -888,9 +889,9 @@ def _print_ready(rep: launchpad.Report, all_: bool, footer: list[str]) -> None:
     if all_:
         table = Table("gate", "check", "", "how Linus knows", "fix", title="Every check", show_lines=False)
         for c in rep.checks:
-            how = c.how + (f"\n[dim]{escape(c.model_note)}[/]" if c.model_note else "")
+            how = escape(c.how) + (f"\n[dim]{escape(c.model_note)}[/]" if c.model_note else "")
             table.add_row(launchpad.GATES[c.gate], c.id, f"[{colors[c.outcome]}]{launchpad.MARK[c.outcome]}[/]",
-                          how if c.model_note else escape(c.how), escape(c.fix) if c.outcome == "fail" else "")
+                          how, escape(c.fix) if c.outcome == "fail" else "")
         console.print(table)
     console.print()
     for line in footer:
@@ -917,7 +918,8 @@ def ready(
     settings = load_settings()
     try:
         split_repo(repo)
-        hours, is_default = _promise(settings, repo, promise)
+        if promise:
+            launchpad.parse_promise(promise)  # bad input fails before any network
         if draft is not None:
             drafts.check_dir(draft, repo)
     except (ValueError, drafts.DraftError) as exc:
@@ -931,8 +933,15 @@ def ready(
         hint = "" if "rate limit" in str(exc).lower() else " Check the name and that GITHUB_TOKEN can see it."
         console.print(f"[red]Can't open {escape(repo)}:[/] {escape(str(exc))}.{hint}")
         raise typer.Exit(1) from exc
+    if snap.repo.lower() != repo.lower():
+        snap_note = f"{repo} has moved to {snap.repo}; checked {snap.repo}."
+    else:
+        snap_note = ""
+    hours, is_default = _promise(settings, snap.repo, promise)  # saved under GitHub's spelling of the name
     rep = launchpad.assess(snap, promise_hours=hours, now=now, bounty_labels=_bounty_labels(settings, snap.repo),
                            promise_is_default=is_default)
+    if snap_note:
+        rep.notes.insert(0, snap_note)
     footer = []
     if verify:
         if not as_json:
@@ -974,7 +983,8 @@ def ready(
         if skipped:
             console.print("Skipped (already there, left unchanged): " + ", ".join(skipped))
         if not written and not skipped:
-            console.print("No starter files to draft: GitHub already has them.")
+            console.print("Nothing drafted: Linus couldn't list the repo's files, so it can't tell what's missing."
+                          if "tree" in snap.unknown else "No starter files to draft: GitHub already has them.")
         if written:
             console.print("Review them, then commit them yourself (git add … && git commit). "
                           "They're committed under your name.")

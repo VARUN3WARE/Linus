@@ -115,6 +115,8 @@ class Snapshot:
     license_name: str | None = None
     archived: bool = False
     html_url: str = ""
+    language: str | None = None                      # GitHub's guess at the main language
+    owner_type: str = "User"                         # User or Organization
     paths: list = field(default_factory=list)
     readme_path: str | None = None
     readme_text: str = ""
@@ -133,6 +135,7 @@ class Snapshot:
     unchecked: list = field(default_factory=list)    # outside items whose replies weren't read
     unknown: dict = field(default_factory=dict)      # what couldn't be read -> why
     rate_limited: bool = False
+    empty: bool = False                              # nothing pushed yet
     authenticated: bool = True
     calls: int = 0
     rate_remaining: str | None = None
@@ -320,6 +323,7 @@ def gather(gh: GitHub, repo: str, *, now: datetime, max_calls: int | None = None
                     description=info.get("description") or "", topics=list(info.get("topics") or []),
                     license_spdx=lic.get("spdx_id"), license_name=lic.get("name"),
                     archived=bool(info.get("archived")), html_url=info.get("html_url", ""),
+                    language=info.get("language"), owner_type=(info.get("owner") or {}).get("type", "User"),
                     authenticated=authenticated, fetched_at=now.isoformat(timespec="seconds"))
     repo = snap.repo
 
@@ -330,7 +334,7 @@ def gather(gh: GitHub, repo: str, *, now: datetime, max_calls: int | None = None
         try:
             return fn()
         except GitHubError as exc:
-            if re.search(r"rate.?limit", str(exc), re.I):
+            if exc.status in (403, 429) and re.search(r"rate.?limit", str(exc), re.I):
                 snap.rate_limited = True
                 snap.unknown[key] = "GitHub's rate limit was reached"
             elif exc.status in (401, 403, 404):
@@ -339,7 +343,19 @@ def gather(gh: GitHub, repo: str, *, now: datetime, max_calls: int | None = None
                 snap.unknown[key] = f"GitHub error {exc.status or 'network'}"
             return None
 
-    paths = attempt("tree", lambda: repos.tree(gh, repo, snap.default_branch))
+    def tree():
+        try:
+            data = gh.get(f"/repos/{repo}/git/trees/{snap.default_branch}", recursive="1")
+        except GitHubError as exc:
+            if exc.status == 409:  # "Git Repository is empty": nothing pushed yet
+                snap.empty = True
+                return []
+            raise
+        if data.get("truncated"):
+            snap.unknown["tree"] = "the repo has too many files for one listing"
+        return [e["path"] for e in data.get("tree", []) if e.get("type") == "blob"]
+
+    paths = attempt("tree", tree)
     snap.paths = paths or []
 
     def readme():
@@ -355,7 +371,10 @@ def gather(gh: GitHub, repo: str, *, now: datetime, max_calls: int | None = None
     if data:
         snap.readme_path = data.get("path")
         snap.readme_size = int(data.get("size") or 0)
-        snap.readme_text = base64.b64decode(data.get("content") or "").decode(errors="replace")
+        if data.get("encoding") == "none" or (snap.readme_size and not data.get("content")):
+            snap.unknown["readme_text"] = "GitHub doesn't return the text of a README over 1 MB"
+        else:
+            snap.readme_text = base64.b64decode(data.get("content") or "").decode(errors="replace")
 
     # GitHub shows an account's OWNER/.github files (CONTRIBUTING, SECURITY,
     # templates ...) on every repo that has none of its own, so they count too.
@@ -421,16 +440,16 @@ def gather(gh: GitHub, repo: str, *, now: datetime, max_calls: int | None = None
                               "user_type": (p.get("user") or {}).get("type", "User"),
                               "author_association": p.get("author_association", "NONE")} for p in closed]
 
-    budget = (MAX_CALLS[authenticated] if max_calls is None else max_calls) - (gh.calls - start)
+    budget = MAX_CALLS[authenticated] if max_calls is None else max_calls
     cutoff = now - timedelta(days=WINDOW_DAYS)
     outside = sorted((i for i in snap.items if _outside(i) and (_time(i["created_at"]) or now) >= cutoff),
                      key=lambda i: (i["created_at"], i["number"]))
     for item in outside:
         needed = (1 if item["comments"] else 0) + (1 if item["is_pr"] else 0)
-        if needed > budget or snap.rate_limited:
+        left = budget - (gh.calls - start)  # live: retries count against the ceiling too
+        if needed > left or snap.rate_limited:
             snap.unchecked.append(item["number"])
             continue
-        budget -= needed
         found, failed = [], False
         n = item["number"]
         if item["comments"]:
@@ -465,17 +484,71 @@ def _code_text(text: str) -> str:
     return "\n".join(parts)
 
 
+def strip_comments(text: str) -> str:
+    """HTML comments blanked out (line count kept): READMEs hide generator code in them."""
+    return re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
+
+
+def code_blocks(text: str) -> list[str]:
+    """Fenced blocks and indented (4-space) code blocks, in order."""
+    blocks = [body for _, body, _ in mdscan.fenced_blocks(text)]
+    fenced = re.sub(r"(?ms)^ {0,3}(```|~~~).*?^ {0,3}\1[^\n]*$", "", text)
+    current: list[str] = []
+    previous_blank = True
+    for line in fenced.splitlines():
+        indented = line.startswith(("    ", "\t")) and line.strip()
+        if indented and (current or previous_blank):
+            current.append(line.strip())
+        elif current and not line.strip():
+            current.append("")
+        else:
+            if current:
+                blocks.append("\n".join(current).strip())
+                current = []
+        previous_blank = not line.strip()
+    if current:
+        blocks.append("\n".join(current).strip())
+    # A list item's continuation lines are indented too; keep only blocks after a blank line.
+    return [b for b in blocks if b.strip()]
+
+
+INSTALL_LINE = re.compile(
+    r"^\s*(\$\s*)?(python3? -m pip install|pip3? install|pipx install|uv (pip install|add|tool install)|"
+    r"poetry add|conda install|mamba install|brew install|cargo install|go install|npm (i|install)|"
+    r"docker (run|pull)|git clone)\b", re.M)
+
+
 def _section_with_block(text: str, heading: re.Pattern) -> tuple[str, str] | None:
-    """(title, first line of code) of the first section whose heading matches and holds a fenced block."""
-    for _level, title, _line in mdscan.headings(text):
+    """(title, first line of code) of the first section whose heading matches and holds a code block.
+    Each heading's body runs to the next heading of the same or a higher level."""
+    lines = text.splitlines()
+    found = mdscan.headings(text)
+    for i, (level, title, line) in enumerate(found):
         if not heading.search(title):
             continue
-        body = mdscan.sections(text).get(title.strip().lower(), "")
-        blocks = mdscan.fenced_blocks(body)
+        end = next((ln for lvl, _, ln in found[i + 1:] if lvl <= level), len(lines) + 1)
+        blocks = code_blocks("\n".join(lines[line:end - 1]))
         if blocks:
-            first = next((ln.strip() for ln in blocks[0][1].splitlines() if ln.strip()), "")
-            return title.strip(), first
+            return title.strip(), _first_line(blocks[0])
     return None
+
+
+def _leaves_repo(base: str, link: str) -> bool:
+    target = link[1:] if link.startswith("/") else posixpath.join(base, link)
+    return posixpath.normpath(target or ".").startswith("..")
+
+
+def _first_line(block: str) -> str:
+    return next((ln.strip() for ln in block.splitlines() if ln.strip()), "")
+
+
+def is_python(snap: Snapshot) -> bool:
+    """A Python project: GitHub says so, or it has Python packaging. A stray .py
+    file (a Sphinx conf.py in a JS repo) isn't enough."""
+    if snap.language:
+        return snap.language == "Python" or any(
+            p in snap.paths for p in ("pyproject.toml", "setup.py", "setup.cfg"))
+    return testcmd.is_python(snap.paths)
 
 
 def user_install(snap: Snapshot) -> str:
@@ -486,7 +559,7 @@ def user_install(snap: Snapshot) -> str:
         name = None
     if name:
         return f"pip install {name}"
-    if testcmd.is_python(snap.paths):
+    if is_python(snap):
         return f"pip install git+https://github.com/{snap.repo}.git"
     return "the one command that installs it"
 
@@ -549,40 +622,56 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
         for check_id in readme_ids:
             add(check_id, "find", UNKNOWN, missing("readme") or "no README yet")
     else:
-        text = snap.readme_text
+        text = strip_comments(snap.readme_text)
         markdown = snap.readme_path.lower().endswith(MARKDOWN)
-        if not markdown:
+        if gap := missing("readme_text"):
+            for check_id in readme_ids[:4]:
+                add(check_id, "find", UNKNOWN, gap)
+        elif not markdown:
             for check_id in readme_ids[:3]:
                 add(check_id, "find", UNKNOWN, f"{snap.readme_path} isn't Markdown; Linus reads Markdown only")
         else:
             h1 = next((t for lvl, t, _ in mdscan.headings(text) if lvl == 1), None)
             intro = mdscan.intro_paragraph(text)
-            if h1 and intro:
-                add("readme-intro", "find", PASS, f"H1 '{h1.strip()[:60]}' and an opening paragraph")
+            if intro:
+                # A logo in place of a `# title` is common in well-run repos; the opening is what counts.
+                add("readme-intro", "find", PASS, f"H1 '{shorten(h1, 60)}' and an opening paragraph" if h1
+                    else "an opening paragraph (the title is an image or HTML)")
             else:
-                lacks = " and ".join(x for x, ok in (("no `# title` heading", h1), ("no opening paragraph", intro))
-                                     if not ok)
-                add("readme-intro", "find", FAIL, f"{snap.readme_path}: {lacks}",
+                add("readme-intro", "find", FAIL, f"{snap.readme_path}: no opening paragraph before the first "
+                    "`##` section",
                     f"Start with `# {name}`, then: {name} is a <what> for <who>. It <does X> so you can <Y>.",
                     f"open {snap.readme_path} with what it is and who it's for")
             install = user_install(snap)
+            blocks = code_blocks(text)
+            anywhere = next((m.group(0).strip() for b in blocks if (m := INSTALL_LINE.search(b))), None)
             if found := _section_with_block(text, INSTALL_HEADING):
-                add("readme-install", "find", PASS, f'"## {found[0]}" with a `{found[1][:50]}` block')
+                add("readme-install", "find", PASS, f'"## {found[0]}" with a `{shorten(found[1], 50)}` block')
+            elif anywhere:
+                add("readme-install", "find", PASS, f"a `{shorten(anywhere, 50)}` block")
             else:
                 add("readme-install", "find", FAIL, "no install section with a code block",
                     f"Add an `## Installation` heading with a code block: `{install}`.",
                     f"add an install section to {snap.readme_path}")
+            example = next((b for b in blocks if any(
+                ln.strip() and not INSTALL_LINE.match(ln) for ln in b.splitlines())), None)
             if found := _section_with_block(text, USAGE_HEADING):
-                add("readme-usage", "find", PASS, f'"## {found[0]}" with a `{found[1][:50]}` block')
+                add("readme-usage", "find", PASS, f'"## {found[0]}" with a `{shorten(found[1], 50)}` block')
+            elif example:
+                add("readme-usage", "find", PASS, f"a code example: `{shorten(_first_line(example), 50)}`")
             else:
                 add("readme-usage", "find", FAIL, "no usage section with a code example",
                     "Add a `## Usage` heading with a 3 to 5 line code example.",
                     f"add a usage example to {snap.readme_path}")
-        if tree_gap:
+        if "readme_text" in snap.unknown:
+            pass  # already reported above
+        elif tree_gap:
             add("readme-links", "find", UNKNOWN, tree_gap)
         else:
             base = posixpath.dirname(snap.readme_path)
             links = mdscan.relative_links(text) if markdown else []
+            # `../../issues` and the like leave the repo for GitHub's own pages: they work, skip them.
+            links = [link for link in links if not _leaves_repo(base, link)]
             broken = [link for link in links if not mdscan.resolve(base, link, snap.paths)]
             if broken:
                 add("readme-links", "find", FAIL, "broken: " + ", ".join(broken[:3])
@@ -605,6 +694,10 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
     spdx = snap.license_spdx
     if not spdx:
         add("license", "use", FAIL, "no license", license_fix, "add a license")
+    elif spdx == "NOASSERTION" and len([p for p in snap.paths if re.fullmatch(
+            r"(licen[cs]e|copying)([-._][^/]*)?", p, re.I)]) > 1:
+        add("license", "use", UNKNOWN, "several license files (dual licensing?); GitHub can't name one license, "
+            "so check each is an unmodified standard text")
     elif spdx == "NOASSERTION":
         add("license", "use", FAIL, "GitHub can't recognise your license file",
             "Use an unmodified license text so GitHub can detect it. " + license_fix, "use a standard license text")
@@ -615,15 +708,22 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
 
     # Gate 3: can run it
     cmd = None if tree_gap else testcmd.detect(snap.paths, snap.files, snap.workflows)
-    python = testcmd.is_python(snap.paths)
+    python = is_python(snap)
+    unread = [k for k in snap.unknown if k == "file:pyproject.toml" or k.startswith("file:.github/workflows/")]
+    test_files = [p for p in snap.paths if re.search(r"(^|/)(tests?\.py|test_[^/]*\.py|[^/]*_test\.py)$|(^|/)tests?/", p)]
     if tree_gap:
         add("test-command", "run", UNKNOWN, tree_gap)
     elif not python:
         add("test-command", "run", UNKNOWN, "test detection covers Python only for now")
     elif cmd:
         add("test-command", "run", PASS, f"`{cmd.command}` (from {cmd.source})")
+    elif unread:
+        add("test-command", "run", UNKNOWN, f"couldn't read {unread[0].split(':', 1)[1]}")
+    elif test_files:
+        add("test-command", "run", UNKNOWN, f"tests found ({test_files[0]}) but no command Linus recognises; "
+            "say in the README or CONTRIBUTING how to run them")
     else:
-        add("test-command", "run", FAIL, "no test command found",
+        add("test-command", "run", FAIL, "no tests found",
             'Add tests/ with pytest, and `[tool.pytest.ini_options]` with `testpaths = ["tests"]` '
             "in pyproject.toml.", "add tests and a test command")
 
@@ -640,7 +740,9 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
     elif unread:
         add("ci", "run", UNKNOWN, f"{len(unread)} workflow(s) not read: {', '.join(unread[:3])}")
     else:
-        add("ci", "run", FAIL, "no workflow runs your tests", ci_fix, "run your tests on every PR (CI)")
+        # Tests can run through scripts Linus can't see into (`scripts/test`, `just test`); don't call it missing.
+        add("ci", "run", UNKNOWN, f"{len(all_workflows)} workflow(s), none runs a test command Linus recognises "
+            "(pytest, tox, nox, make test, hatch test, unittest)", ci_fix)
 
     if gap := missing("releases"):
         add("release", "run", UNKNOWN, gap)
@@ -674,8 +776,8 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
     elif not cmd:
         add("contributing", "contribute", PASS, f"{contrib_label} present (no test command detected to compare)")
     else:
-        code = _code_text(contrib)
-        if cmd.tool in code or cmd.command in code:
+        code = _code_text(strip_comments(contrib))
+        if cmd.tool in code or cmd.command in code or re.search(r"\btests?\b", code):
             add("contributing", "contribute", PASS, f"{contrib_label} shows how to run `{cmd.tool}`")
         elif contrib_key.startswith("@"):
             # An account-wide guide can't name every repo's command; don't fail it for that.
@@ -714,10 +816,11 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
         add("templates", "contribute", UNKNOWN, f"couldn't read {snap.repo.split('/')[0]}/.github: "
             f"{snap.unknown['defaults']}")
     else:
-        lacking = " and ".join(x for x, ok in (("issue template", issue_t or d_issue),
-                                               ("pull request template", pr_t or d_pr)) if not ok)
-        add("templates", "contribute", FAIL, f"no {lacking}",
-            "Review the templates from `--draft DIR`, then commit them.", f"add a {lacking}")
+        lacking = [x for x, ok in (("issue template", issue_t or d_issue),
+                                   ("pull request template", pr_t or d_pr)) if not ok]
+        add("templates", "contribute", FAIL, "no " + " and no ".join(lacking),
+            "Review the templates from `--draft DIR`, then commit them.",
+            "add " + " and ".join(f"{'an' if x[0] in 'aeiou' else 'a'} {x}" for x in lacking))
 
     sec_key, sec_label, sec_gap = locate(snap, SECURITY_RX)
     sec_fix = ("Review the SECURITY.md from `--draft DIR`, and turn on Settings → Code security → "
@@ -811,12 +914,17 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
         add("waiting", "answer", UNKNOWN, issues_gap)
     elif overdue:
         who = "person" if len(overdue) == 1 else "people"
-        more = f" ({unchecked} more not checked)" if unchecked else ""
+        more = f" ({unchecked} more not checked)" if unchecked else (
+            " (only the newest 100 open items were read)" if snap.items_truncated else "")
         add("waiting", "answer", FAIL, f"{len(overdue)} {who} waiting past your promise{more}", "Reply to each.",
             "reply to the people waiting")
     elif unchecked:
         hint = "add a GITHUB_TOKEN to check more" if not snap.authenticated else "limit per run; re-run later"
         add("waiting", "answer", UNKNOWN, f"{unchecked} more not checked ({hint})")
+    elif snap.items_truncated and all((_time(i["created_at"]) or now) >= cutoff for i in snap.items):
+        # Newest first: the oldest (most overdue) items are on pages Linus didn't read.
+        add("waiting", "answer", UNKNOWN, "over 100 open issues and PRs in the last "
+            f"{WINDOW_DAYS} days; only the newest 100 were read")
     elif outside:
         extra = f"; {within} waiting, within your promise" if within else ""
         add("waiting", "answer", PASS, f"nobody waiting past your promise ({len(outside)} outside issues/PRs"
@@ -828,6 +936,11 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
     notes = []
     if snap.archived:
         notes.append("This repo is archived: GitHub shows it as read-only, so nobody can open issues or PRs.")
+    if snap.empty:
+        notes.append("Nothing has been pushed yet: push a first commit, then check again.")
+    if snap.owner_type == "Organization" and not snap.authenticated and waiting:
+        notes.append("Without a token, organisation members whose membership is private look like outside "
+                     "contributors, so their replies may not count. A token from a member fixes that.")
     if snap.items_truncated:
         notes.append("Only the newest 100 open issues and PRs were read.")
     report = Report(repo=snap.repo, default_branch=snap.default_branch,

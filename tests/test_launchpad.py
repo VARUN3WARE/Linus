@@ -348,3 +348,103 @@ def test_long_titles_are_cut_at_a_word():
     assert launchpad.shorten("fix: correct edge cases in chunk, slugify, parse_duration, wrap", 60) == \
         "fix: correct edge cases in chunk, slugify, parse_duration…"
     assert launchpad.shorten("short", 60) == "short"
+
+
+# Regressions from dogfooding on well-run repos (none of these may be a ✗).
+
+def test_indented_install_block_and_logo_title_count():
+    readme = ('<p align="center"><img src="img/logo.png" alt="widgets"></p>\n\n'
+              "widgets is a small Python library for drawing widgets in the terminal, for CLI authors.\n\n"
+              "## Installation\n\n    pip install widgets\n\nThen:\n\n    >>> import widgets\n")
+    report = assess(healthy(readme_text=readme), now=NOW)
+    assert report.check("readme-intro").outcome == PASS and "image or HTML" in report.check("readme-intro").how
+    assert report.check("readme-install").outcome == PASS
+    assert report.check("readme-usage").outcome == PASS
+
+
+def test_example_before_any_usage_heading_counts():
+    readme = ("# widgets\n\nwidgets is a small Python library for drawing widgets in the terminal, for you.\n\n"
+              "```pycon\n>>> import widgets\n>>> widgets.box('hi')\n```\n\n## Installation\n\n"
+              "```shell\n$ pip install widgets\n```\n")
+    report = assess(healthy(readme_text=readme), now=NOW)
+    assert report.check("readme-usage").outcome == PASS and "import widgets" in report.check("readme-usage").how
+    only_install = readme.split("```pycon")[0] + "## Get it\n\n```\npip install widgets\n```\n"
+    report = assess(healthy(readme_text=only_install), now=NOW)
+    assert report.check("readme-install").outcome == PASS
+    assert report.check("readme-usage").outcome == FAIL
+
+
+def test_links_inside_html_comments_are_ignored():
+    readme = README + '\n<!-- [[[cog\nfor s in sponsors: print(f"[x](docs/_static/{s[\'img\']})")\n]]] -->\n'
+    assert assess(healthy(readme_text=readme), now=NOW).check("readme-links").outcome == PASS
+
+
+def test_dual_licensing_is_unknown_not_missing():
+    paths = [p for p in healthy().paths if p != "LICENSE"] + ["LICENSE-APACHE", "LICENSE-MIT"]
+    check = assess(healthy(license_spdx="NOASSERTION", paths=paths), now=NOW).check("license")
+    assert check.outcome == UNKNOWN and "dual" in check.how
+
+
+def test_ci_with_unrecognised_test_scripts_is_unknown():
+    snap = healthy(workflows={".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n      - run: scripts/test\n"})
+    check = assess(snap, now=NOW).check("ci")
+    assert check.outcome == UNKNOWN and "recognises" in check.how
+    no_workflows = [p for p in healthy().paths if not p.startswith(".github/workflows/")]
+    assert assess(healthy(paths=no_workflows, workflows={}), now=NOW).check("ci").outcome == FAIL
+
+
+def test_contributing_with_its_own_test_script_counts():
+    files = {**healthy().files, "CONTRIBUTING.md": "# Contributing\n\nRun the checks:\n\n```shell\n$ scripts/test\n```\n"}
+    assert assess(healthy(files=files), now=NOW).check("contributing").outcome == PASS
+
+
+# Regressions from the code review.
+
+def test_repeated_headings_and_big_readmes_stay_fast_and_right():
+    readme = README.replace("## Installation", "### Installation\n\nSee below.\n\n### Installation")
+    assert assess(healthy(readme_text=readme), now=NOW).check("readme-install").outcome == PASS
+    import time
+    huge = "# x\n\nx is a library that does a thing for people who need the thing.\n\n" + "## Example\n\nno.\n\n" * 3000
+    started = time.monotonic()
+    assess(healthy(readme_text=huge), now=NOW)
+    assert time.monotonic() - started < 3
+
+
+def test_a_readme_too_big_to_read_is_unknown():
+    snap = healthy(readme_text="", readme_size=2_000_000,
+                   unknown={"readme_text": "GitHub doesn't return the text of a README over 1 MB"})
+    got = outcomes(assess(snap, now=NOW))
+    assert [got[k] for k in ("readme-intro", "readme-install", "readme-usage", "readme-links")] == [UNKNOWN] * 4
+    assert got["readme-size"] == FAIL
+
+
+def test_links_to_githubs_own_pages_are_not_broken():
+    readme = README + "\n[issues](../../issues) ![ci](../../actions/workflows/ci.yml/badge.svg)\n"
+    assert assess(healthy(readme_text=readme), now=NOW).check("readme-links").outcome == PASS
+
+
+def test_unread_pyproject_makes_the_test_command_unknown():
+    paths = [p for p in healthy().paths if not p.startswith("tests/") and not p.startswith(".github/workflows")]
+    snap = healthy(paths=paths, workflows={}, files={}, unknown={"file:pyproject.toml": "GitHub error 502"})
+    assert assess(snap, now=NOW).check("test-command").outcome == UNKNOWN
+
+
+def test_non_python_and_unrecognised_tests_are_not_failures():
+    js = bare(language="JavaScript", paths=["package.json", "src/index.js", "docs/conf.py"])
+    assert assess(js, now=NOW).check("test-command").outcome == UNKNOWN
+    django = bare(language="Python", paths=["manage.py", "app/tests.py", "app/models.py"])
+    check = assess(django, now=NOW).check("test-command")
+    assert check.outcome == UNKNOWN and "app/tests.py" in check.how
+    assert assess(bare(language="Python"), now=NOW).check("test-command").outcome == FAIL
+
+
+def test_over_a_hundred_recent_open_items_make_waiting_unknown():
+    items = [issue(n, author="acme", association="OWNER", created="2026-11-20T10:00:00Z") for n in range(100)]
+    check = assess(healthy(items=items, items_truncated=True), now=NOW).check("waiting")
+    assert check.outcome == UNKNOWN and "newest 100" in check.how
+
+
+def test_org_repo_without_a_token_says_private_members_may_be_missed():
+    snap = healthy(owner_type="Organization", authenticated=False, items=healthy().items + [issue(12)],
+                   replies={"12": []})
+    assert any("private" in n for n in assess(snap, now=NOW).notes)

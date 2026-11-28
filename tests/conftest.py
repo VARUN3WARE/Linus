@@ -21,6 +21,7 @@ class FakeGitHub:
         self.requests: list[httpx.Request] = []
         self.fail: re.Pattern | None = None  # paths matching this answer 502
         self.remaining = 4999  # sent back as X-RateLimit-Remaining
+        self.moved: dict[str, str] = {}  # old OWNER/REPO -> new, answered with a 301 like GitHub
 
     def add_repo(self, full: str) -> dict:
         repo = {"full_name": full, "default_branch": "main", "labels": [], "issues": [], "comments": [],
@@ -84,6 +85,9 @@ class FakeGitHub:
             repo["created"] = body
             return httpx.Response(201, json={"full_name": repo["full_name"]})
         m = re.match(r"^/repos/([^/]+/[^/]+)(/.*)?$", path)
+        if m and m.group(1) in self.moved:
+            target = f"https://api.github.com/repos/{self.moved[m.group(1)]}{m.group(2) or ''}"
+            return httpx.Response(301, headers={"location": target}, json={"message": "Moved Permanently"})
         if not m or m.group(1) not in self.repos:
             return httpx.Response(404, json={"message": "Not Found"})
         repo, rest = self.repos[m.group(1)], m.group(2) or ""
@@ -101,6 +105,7 @@ class FakeGitHub:
                        "permissions": repo["permissions"], "private": False,
                        "description": repo.get("description", ""), "topics": repo.get("topics", []),
                        "license": repo.get("license"), "archived": repo.get("archived", False),
+                       "language": repo.get("language"), "owner": {"type": repo.get("owner_type", "User")},
                        "html_url": f"https://github.com/{repo['full_name']}"})
         if rest == "/readme":
             if "readme" not in repo:
@@ -123,7 +128,10 @@ class FakeGitHub:
             content = base64.b64encode(repo["files"][m.group(1)].encode()).decode()
             return ok({"type": "file", "path": m.group(1), "content": content, "encoding": "base64"})
         if re.match(r"^/git/trees/[^/]+$", rest):
-            return ok({"tree": [{"path": f, "type": "blob"} for f in sorted(repo["files"])]})
+            if repo.get("empty"):
+                return httpx.Response(409, json={"message": "Git Repository is empty."})
+            return ok({"tree": [{"path": f, "type": "blob"} for f in sorted(repo["files"])],
+                       "truncated": repo.get("truncated", False)})
         if rest == "/labels":
             if method == "POST":
                 repo["labels"].append(body)

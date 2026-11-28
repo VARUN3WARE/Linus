@@ -50,12 +50,16 @@ def _message(resp: httpx.Response) -> str:
 
 class GitHub:
     def __init__(self, token: str, *, transport: httpx.BaseTransport | None = None,
-                 sleep: Callable[[float], None] = time.sleep, base_url: str = API) -> None:
+                 sleep: Callable[[float], None] = time.sleep, base_url: str = API,
+                 follow_redirects: bool = False) -> None:
+        # Redirects (a renamed or transferred repo answers 301) are followed only
+        # for read-only callers: following one on a POST would turn it into a GET.
         headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
                    "User-Agent": "linus"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        self._http = httpx.Client(base_url=base_url, headers=headers, transport=transport, timeout=30)
+        self._http = httpx.Client(base_url=base_url, headers=headers, transport=transport, timeout=30,
+                                  follow_redirects=follow_redirects)
         self._sleep = sleep
         self._login: str | None = None
         self.calls = 0
@@ -95,7 +99,8 @@ class GitHub:
                 return resp
             wait = self._retry_after(resp, attempt)
             if wait is None or last or wait > MAX_WAIT_S:
-                hint = "" if wait is None else (
+                limited = wait is not None and resp.status_code in (403, 429)  # a 5xx is an outage, not a limit
+                hint = "" if not limited else (
                     f" (GitHub is rate-limiting these requests; try again in about {max(1, round(wait / 60))} min)")
                 raise GitHubError(resp.status_code,
                                   f"{method} {path}: {resp.status_code} {_message(resp)}{hint}")

@@ -340,3 +340,66 @@ def test_gather_reads_the_account_defaults_repo(monkeypatch, tmp_path, fake_gith
     assert checks["contributing"]["outcome"] == "pass" and "acme/.github" in checks["contributing"]["how"]
     assert checks["security"]["outcome"] == "pass"
     assert data["calls"] <= 35
+
+
+def test_a_renamed_repo_is_followed(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    fake_github.moved["acme/old-widgets"] = "acme/widgets"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LINUS_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("JEV_API_KEY", raising=False)
+    monkeypatch.setattr(cli, "GitHub", lambda token, **kw: type(fake_github.client())(
+        token, transport=fake_github.client()._http._transport, sleep=lambda s: None, **kw))
+
+    result = run("acme/old-widgets")
+
+    assert result.exit_code == 0, result.output
+    assert "acme/old-widgets has moved to acme/widgets" in result.flat
+
+
+def test_a_server_error_is_not_a_rate_limit(monkeypatch, tmp_path, fake_github):
+    healthy_repo(fake_github)
+    fake_github.fail = re.compile(r"/git/trees/")
+    env(monkeypatch, tmp_path, fake_github)
+
+    data = json.loads(run("acme/widgets", "--json").output)
+
+    checks = {c["id"]: c for c in data["checks"]}
+    assert "502" in checks["test-command"]["how"]
+    assert checks["license"]["outcome"] == "pass" and checks["readme"]["outcome"] == "pass"
+    assert "rate limit" not in json.dumps(data)
+
+
+def test_an_empty_repo_gets_drafts(monkeypatch, tmp_path, fake_github):
+    repo = fake_github.add_repo("acme/widgets")
+    repo["empty"] = True
+    env(monkeypatch, tmp_path, fake_github)
+
+    result = run("acme/widgets", "--draft", str(tmp_path / "d"))
+
+    assert result.exit_code == 0, result.output
+    assert "Nothing has been pushed yet" in result.flat
+    assert (tmp_path / "d" / "CONTRIBUTING.md").exists()
+
+
+def test_a_truncated_tree_is_unknown_and_drafts_nothing(monkeypatch, tmp_path, fake_github):
+    fresh_repo(fake_github)["truncated"] = True
+    env(monkeypatch, tmp_path, fake_github)
+
+    result = run("acme/widgets", "--draft", str(tmp_path / "d"))
+
+    assert "couldn't list the repo's files" in result.flat
+    assert not (tmp_path / "d").exists() or not any((tmp_path / "d").iterdir())
+
+
+def test_markup_in_repo_text_never_breaks_the_output(monkeypatch, tmp_path, fake_github):
+    repo = healthy_repo(fake_github)
+    repo["description"] = "[/] [bold]x"
+    repo["readme"] = ("README.md", README.replace("# widgets", "# Widgets [/]"))
+    fake_github.add_issue("acme/widgets", "[/red] broken", "newdev", created_at=ago(5))
+    env(monkeypatch, tmp_path, fake_github)
+
+    result = run("acme/widgets", "--all")
+
+    assert result.exit_code == 0, result.output
+    assert "[/] [bold]x" in result.output
