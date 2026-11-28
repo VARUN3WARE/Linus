@@ -1,4 +1,4 @@
-# `linus ready` dogfood, November 29, 2026
+# `linus ready` dogfood, November 29, 2026 (33 repos, three review rounds)
 
 The CEO's ship gate for `linus ready` (see
 [`docs/launchpad/ceo-decision.md`](../docs/launchpad/ceo-decision.md)) was **no
@@ -69,6 +69,46 @@ definition. We confirmed each against the API:
 Whether an established library *should* have a good first issue or an AI policy is
 a fair question. `ready` is built for repos that are starting out, where both are
 the point.
+
+## Round 3: JavaScript/TypeScript, Rust and Go
+
+After `ready` learned other ecosystems, we added 12 well-run repos: ky, express,
+chalk, zod and vite; ripgrep, bat, serde and clap; cobra, fzf and bubbletea.
+Monorepos and workspaces were included on purpose.
+
+The first pass gave false ✗ on six of them:
+
+| Cause | Fix |
+|---|---|
+| One-line pitches under 8 words ("Terminal string styling done right") | 4 words make an opening |
+| A pitch inside the README's HTML header (a centred `<p>` under a logo) | Read text from that header too |
+| A `[dependencies]` TOML snippet is how a crate installs | Counts as install instructions |
+| `cargo add`, `go get`, `sudo port install`: installs that read as usage examples | A wider install-line list |
+| In Go, the import line is the install | A quoted import of the module counts |
+
+A third independent review then found these, all fixed with tests:
+
+- **A regression for Python repos.** A Django app with a React frontend
+  (GitHub labels it TypeScript) was treated as a Node project. Python packaging
+  now always means Python.
+- **CI lines read as test runs when they install or only print.** For example
+  `yarn add -D jest`, `cargo test --no-run` and `echo go test`.
+- **Missing test layouts.** `test:*` scripts, Cypress specs and `.mjs` tests
+  weren't recognised.
+- **Installs that named the wrong package.** A private npm package was pointed
+  at someone else's package of the same name, and crates and Go modules used the
+  repo name instead of their real names.
+- **Mistakes in triage and facts.** Python-only signals in triage, and wrong
+  release, license and merged-PR facts in `facts`.
+
+After the fixes, all 33 repos were re-run: same outcomes, at most 35 calls each.
+Across the 21 established repos, every content ✗ left was checked by hand and
+is true by the check's definition:
+
+- README with no install command: four Python libraries and three others.
+- README with no code example: clap (only `cargo add clap`), structlog and vite
+  (READMEs that point to docs sites).
+- No topics: more-itertools.
 
 ## What this doesn't show
 
