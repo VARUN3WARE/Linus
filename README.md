@@ -106,6 +106,12 @@ Then: reply to @sam on #25 "Fix parse_duration to support seconds" · add a lice
 - With `JEV_API_KEY` set, Linus adds two model readings as notes (is the README
   opening clear, is CONTRIBUTING generic boilerplate). They never change a check.
 
+Week to week, `uv run linus pulse you/widgets` shows how the people who show
+up are treated: outside issues and PRs and from how many people, how many
+were first-timers and how many came back, outside PRs merged, the median time
+to a first maintainer reply (and "9 in 10 within"), and who is still waiting.
+Read-only too (`--days 30` by default, `--json` for a dashboard).
+
 Once an outside contributor has a merged PR, `ready` points you to `linus
 init`, so you can start paying for the next verified fixes. Why these checks,
 and why not others (stars, launch posts, money on beginner issues): a
@@ -317,7 +323,8 @@ Every command runs through `uv run` (or activate `.venv` first):
 
 | Command | What it does |
 |---|---|
-| `uv run linus ready OWNER/REPO` | Starting out: what strangers need to find, use, run and contribute to the repo, and who is waiting on you (read-only) |
+| `uv run linus ready OWNER/REPO` | Starting out: what strangers need to find, use, run and contribute to the repo, and who is waiting on you (read-only unless `--pr`) |
+| `uv run linus pulse OWNER/REPO` | First-timers, who came back, outside PRs merged, time to a first maintainer reply, who is waiting (read-only) |
 | `uv run linus init OWNER/REPO` | Sets a repo up: token access, labels, starter rules, a sandbox with its dependencies |
 | `uv run linus status` | Every repo's latest month, and what needs you (approvals, flagged PRs, unfinished closes) |
 | `uv run linus payouts --csv FILE` | Approved payouts for whoever sends the money |

@@ -20,7 +20,7 @@ from rich.table import Table
 from typesafe_sdk import Noul
 
 from linus import demo as demo_mod
-from linus import drafts, economics, evals, github_report, launchpad, ledger, manage, publish, report, repos, sandbox
+from linus import drafts, economics, evals, github_report, launchpad, ledger, manage, publish, pulse, report, repos, sandbox
 from linus.close import Close, Halted
 from linus.config import Settings, load_settings
 from linus.github import BOUNTY_LABEL, VERDICT_LABELS, GitHub, GitHubError, split_repo
@@ -1022,7 +1022,50 @@ def ready(
             console.print(f"A starter-files pull request is already open: {opened['url']}")
 
 
+@app.command("pulse", rich_help_panel="Start your project")
+def pulse_cmd(
+    repo: str = typer.Argument(..., metavar="OWNER/REPO", help="A repo you run, e.g. you/widgets."),
+    days: int = typer.Option(30, "--days", min=1, max=365, help="How far back to look."),
+    as_json: bool = typer.Option(False, "--json", help="Print the numbers as JSON only."),
+) -> None:
+    """How the people who show up are treated: first-timers, who came back, merged PRs, time to a reply.
+
+    Read-only: GET requests only, nothing posted."""
+    settings = load_settings()
+    try:
+        split_repo(repo)
+    except ValueError as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(2) from exc
+    gh = _ready_client(settings)
+    try:
+        result = pulse.measure(gh, repo, now=datetime.now(timezone.utc), days=days)
+    except GitHubError as exc:
+        console.print(f"[red]Can't read {escape(repo)}:[/] {escape(str(exc))}")
+        raise typer.Exit(1) from exc
+    if as_json:
+        typer.echo(json.dumps(result.to_json(), indent=2))
+        return
+    console.print(f"[bold]{escape(result.repo)}[/] · last {result.days} days "
+                  f"({result.since[:10]} to {result.until[:10]})")
+    console.print()
+    for label, value in pulse.lines(result):
+        console.print(f" {label:<32} {escape(value)}")
+    if result.waiting:
+        console.print()
+        console.print("[bold]Waiting on you:[/]")
+        for w in result.waiting[:5]:
+            console.print(f"  #{w['number']} @{escape(w['author'])} ({launchpad.ago(w['age_hours'])}): "
+                          f"{escape(launchpad.shorten(w['title'], 60))}  {w['url']}")
+    if result.truncated:
+        console.print("[yellow]![/] Over 300 issues and PRs in this window: only the newest 300 were read.")
+    console.print()
+    left = f", {result.rate_remaining} left this hour" if result.rate_remaining else ""
+    console.print(f"[dim]Counts only people outside the project (not owners, members, collaborators or bots). "
+                  f"{result.calls} API calls{left}.[/]")
+
+
 # `linus --help` lists commands in the order a maintainer uses them.
-ORDER = ["ready", "init", "doctor", "close", "status", "approve", "payouts", "ledger", "receipt",
+ORDER = ["ready", "pulse", "init", "doctor", "close", "status", "approve", "payouts", "ledger", "receipt",
          "demo", "eval", "runs", "economics"]
 app.registered_commands.sort(key=lambda c: ORDER.index(c.name or c.callback.__name__))
