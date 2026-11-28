@@ -549,3 +549,8 @@ def test_unreleased_work_gets_a_nudge_never_a_failure():
     assert not any("release would" in n for n in report.notes)  # 12 days: too soon to nudge
     later = assess(snap, now=NOW.replace(month=12, day=28))
     assert any("25 commits since v0.2.0" in n for n in later.notes)
+
+
+def test_a_fresh_github_readme_gets_a_fix_that_builds_on_its_title():
+    check = assess(healthy(readme_text="# widgets\n"), now=NOW).check("readme-intro")
+    assert check.outcome == FAIL and check.fix.startswith("Under `# widgets`, add:")

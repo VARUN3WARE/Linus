@@ -726,9 +726,9 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
                 add("readme-intro", "find", PASS, f"H1 '{shorten(h1, 60)}' and an opening paragraph" if h1
                     else "an opening paragraph (the title is an image or HTML)")
             else:
-                add("readme-intro", "find", FAIL, f"{snap.readme_path}: no opening paragraph before the first "
-                    "`##` section",
-                    f"Start with `# {name}`, then: {name} is a <what> for <who>. It <does X> so you can <Y>.",
+                start = f"Under `# {shorten(h1, 40)}`, add" if h1 else f"Start with `# {name}`, then"
+                add("readme-intro", "find", FAIL, f"{snap.readme_path} has no opening paragraph saying what it is",
+                    f"{start}: {name} is a <what> for <who>. It <does X> so you can <Y>.",
                     f"open {snap.readme_path} with what it is and who it's for")
             install = user_install(snap)
             blocks = code_blocks(text)
