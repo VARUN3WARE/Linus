@@ -133,3 +133,15 @@ loop worked but was partly hidden. These changed:
 - **Wording.** `triage` says "suggested review order … you decide",
   explains why CI may not have run (first-time contributors need "Approve
   and run"), and `pulse` no longer quotes a median of one.
+
+## How it was checked
+
+Every finding below was fixed in its own commit, with a regression test.
+
+| Check | What it found |
+|---|---|
+| Dogfood on 33 public repos (12 young, 21 established; Python, JS/TS, Rust, Go), re-run after every change | Rounds 1 and 3 found false ✗ on well-run repos. Since then, every ✗ on the established repos has been checked by hand and is true. See [`evals/READY_DOGFOOD.md`](../../evals/READY_DOGFOOD.md) |
+| Five independent code reviews | A money hole in cold start: a good first issue was payable through a docs PR. Also a regression for Python repos with a JS frontend, false ✗ on odd layouts, state bugs in the re-run loop, and a since-line that reported unread items as answered |
+| A claims audit (docs against code) | Overstated call limits, "draft PR" when GitHub may refuse drafts, Python-only parts described generally |
+| Two usability tests, run as a first-time maintainer | Day 0 had too many ✗; jargon; the re-run loop's commands were hidden |
+| A security review (all GitHub data treated as attacker-controlled) | Terminal escape injection through issue titles; YAML alias expansion in bounty.yml; slow regexes on crafted text; `--draft` writing through a symlink. Shell injection, token handling and `--pr`'s write scope checked out sound |
