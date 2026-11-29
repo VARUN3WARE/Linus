@@ -612,3 +612,30 @@ def test_a_verify_result_counts_and_keeps_the_repo_in_the_bundle():
     assert report.gates()["run"]["fail"] == 4  # test-command, ci, release, and now verify
     step = next(s for s in report.next if s["kind"] == "draft")
     assert "newbie/thing" in step["fix"] and "OWNER/REPO" not in step["fix"]
+
+
+# Audit of the young repos (49 ✗ checked by hand, 2 false): AI policies in prose count.
+
+def test_an_ai_policy_written_as_a_sentence_counts():
+    for text in ("## Pull requests\n\nIf you used an AI assistant, say so and confirm you reviewed every line.\n",
+                 "### Agent attribution\n\nEvery agent-written PR carries an attribution block.\n"):
+        files = {**healthy().files, "CONTRIBUTING.md": CONTRIBUTING.split("## Using AI tools")[0] + text}
+        assert assess(healthy(files=files), now=NOW).check("ai-policy").outcome == PASS, text
+    product = {**healthy().files, "CONTRIBUTING.md": "# Contributing\n\nOur agent runs `pytest -q`.\n"}
+    assert assess(healthy(files=product), now=NOW).check("ai-policy").outcome == FAIL  # "agent" alone isn't a policy
+
+
+def test_install_fixes_say_what_they_assume():
+    prose = README.replace("```bash\npip install widgets\n```", "Install it from PyPI.")
+    check = assess(healthy(readme_text=prose), now=NOW).check("readme-install")
+    assert check.how == '"## Installation" has no code block'
+    assert "once it's published on PyPI" in check.fix and "git+https://github.com/acme/widgets.git" in check.fix
+    hacs = assess(healthy(readme_text=prose, paths=healthy().paths + ["hacs.json"]), now=NOW).check("readme-install")
+    assert "HACS" in hacs.fix and "pip install" not in hacs.fix
+
+
+def test_contributing_that_promises_private_reporting_while_it_is_off():
+    files = {**healthy().files, "CONTRIBUTING.md": CONTRIBUTING + "\nReport security issues privately through the Security tab.\n"}
+    paths = [p for p in healthy().paths if p != "SECURITY.md"]
+    check = assess(healthy(files=files, paths=paths, pvr=False), now=NOW).check("security")
+    assert check.outcome == FAIL and "sends people to private reporting, but it's turned off" in check.how

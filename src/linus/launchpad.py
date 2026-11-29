@@ -96,7 +96,13 @@ WHY = {
 
 INSTALL_HEADING = re.compile(r"install|getting started|setup|set up|quick ?start", re.I)
 USAGE_HEADING = re.compile(r"usage|example|quick ?start|how to use|getting started", re.I)
-AI_HEADING = re.compile(r"\b(AI|LLMs?|generative|machine[- ]generated|copilot)\b", re.I)
+AI_HEADING = re.compile(r"\b(AI|LLMs?|generative|machine[- ]generated|copilot|agent attribution)\b", re.I)
+# A policy can also be a sentence in the body ("if you used an AI assistant, say so").
+# Not a bare "agent": projects about agents mention them everywhere.
+AI_BODY = re.compile(r"\b(AI[- ](assist\w*|generated|tools?|written|use)|used an AI|LLM[- ]generated|generative AI"
+                     r"|written by an (AI|agent)|agent[- ](attribution|written|generated)|copilot)\b", re.I)
+PRIVATE_REPORT = re.compile(r"security (tab|advisor)|report\w* (it |them |vulnerabilities )?privately"
+                            r"|private (vulnerability )?report", re.I)
 DONE = re.compile(r"- \[ \]|done when|acceptance|expected (behaviou?r|result|output)|definition of done", re.I)
 PLACEHOLDERS = ("TODO(you)", "[INSERT CONTACT METHOD]", "[INSERT EMAIL ADDRESS]", "YOUR_EMAIL", "you@example.com")
 PROMISE = re.compile(r"^\s*(\d+)\s*([hd])\s*$", re.I)
@@ -628,6 +634,20 @@ TEST_FILES = re.compile(r"(^|/)(tests?\.py|test_[^/]*\.py|[^/]*_test\.py|[^/]*_t
                         r"|(^|/)(tests?|__tests__|spec|e2e|cypress)/")
 
 
+def install_fix(snap: Snapshot, heading: str | None) -> str:
+    """The readme-install fix: a command people can paste, with what it assumes."""
+    if "hacs.json" in snap.paths:  # a Home Assistant integration, not a pip package
+        return ("Add the install steps people follow: through HACS, or copying the folder into "
+                "custom_components/, as a numbered list or a code block.")
+    install = user_install(snap)
+    caveat = ""
+    if install.startswith("pip install ") and "git+" not in install:
+        # The name in pyproject.toml works only once the package is on PyPI.
+        caveat = f" (once it's published on PyPI; until then `pip install git+https://github.com/{snap.repo}.git`)"
+    lead = "Add a code block people can paste" if heading else "Add an `## Installation` heading with a code block"
+    return f"{lead}: `{install}`{caveat}."
+
+
 def user_install(snap: Snapshot) -> str:
     """How a user installs the project (not a contributor's dev install)."""
     eco = ecosystem(snap)
@@ -791,7 +811,6 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
                 add("readme-intro", "find", FAIL, f"{snap.readme_path} has no opening paragraph saying what it is",
                     f"{start}: {name} is a <what> for <who>. It <does X> so you can <Y>.",
                     f"start {snap.readme_path} with one sentence: what it is and who it's for")
-            install = user_install(snap)
             blocks = code_blocks(text)
             anywhere = next((m.group(0).strip() for b in blocks if (m := INSTALL_LINE.search(b))), None)
             if not anywhere and ecosystem(snap) == "go":
@@ -803,9 +822,11 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
             elif anywhere:
                 add("readme-install", "find", PASS, f"a `{shorten(anywhere, 50)}` block")
             else:
-                add("readme-install", "find", FAIL, "no install section with a code block",
-                    f"Add an `## Installation` heading with a code block: `{install}`.",
-                    f"add an install section to {snap.readme_path}")
+                heading = next((t.strip() for _, t, _ in mdscan.headings(text) if INSTALL_HEADING.search(t)), None)
+                add("readme-install", "find", FAIL,
+                    f'"## {shorten(heading, 40)}" has no code block' if heading else "no install section with a code block",
+                    install_fix(snap, heading),
+                    f"add an install command to {snap.readme_path}")
             example = next((b for b in blocks if any(
                 ln.strip() and not INSTALL_LINE.match(ln) for ln in b.splitlines())), None)
             if found := _section_with_block(text, USAGE_HEADING):
@@ -958,14 +979,15 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
 
     ai_file = None if tree_gap else (find(snap.paths, AI_POLICY_RX) or (
         snap.defaults_repo and find(snap.default_paths, AI_POLICY_RX)))
-    ai_heading = contrib and any(AI_HEADING.search(t) for _, t, _ in mdscan.headings(contrib))
+    ai_heading = contrib and (any(AI_HEADING.search(t) for _, t, _ in mdscan.headings(contrib))
+                              or AI_BODY.search(contrib))
     ai_fix = "Add a 'Using AI tools' section to CONTRIBUTING (the `--draft DIR` CONTRIBUTING.md has one)."
     if tree_gap:
         add("ai-policy", "contribute", UNKNOWN, tree_gap)
     elif ai_file:
         add("ai-policy", "contribute", PASS, f"{ai_file} present")
     elif ai_heading:
-        add("ai-policy", "contribute", PASS, f"{contrib_label} has a section on AI tools")
+        add("ai-policy", "contribute", PASS, f"{contrib_label} says how AI-assisted work is handled")
     elif contrib_gap or (contrib_key and contrib is None):
         add("ai-policy", "contribute", UNKNOWN, contrib_gap or f"{contrib_label} not read")
     else:
@@ -1001,7 +1023,11 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
     elif snap.pvr is True:
         add("security", "contribute", PASS, "private vulnerability reporting is on")
     elif snap.pvr is False and not sec_gap:
-        add("security", "contribute", FAIL, "no SECURITY.md and private vulnerability reporting is off", sec_fix,
+        promised = contrib and PRIVATE_REPORT.search(contrib)
+        add("security", "contribute", FAIL,
+            f"{contrib_label} sends people to private reporting, but it's turned off" if promised else
+            "no SECURITY.md and private vulnerability reporting is off", sec_fix,
+            "turn on private vulnerability reporting" if promised else
             "give people a private way to report security problems")
         checks[-1].draftable = True
     else:

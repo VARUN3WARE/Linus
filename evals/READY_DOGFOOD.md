@@ -113,11 +113,33 @@ is true by the check's definition:
   (READMEs that point to docs sites).
 - No topics: more-itertools.
 
+## Round 4: the young repos, audited one by one
+
+Every ✗ on the 12 young repos except `waiting`, 49 in all, was checked against
+GitHub by hand (read-only API calls). **47 were true; 2 were false**, both
+`ai-policy`:
+
+- One CONTRIBUTING stated its AI rule as a sentence under "Pull requests".
+- The other used a heading called "Agent attribution".
+
+`ready` now also reads disclosure wording in the body ("if you used an AI
+assistant…", agent attribution), without treating every mention of "agent"
+as a policy.
+
+The audit also found three fixes that could be more helpful, all changed:
+
+- An install command taken from pyproject.toml's name now says it works only
+  once the package is published on PyPI, and gives the GitHub install until
+  then.
+- A Home Assistant (HACS) integration gets HACS steps, not a pip command.
+- A CONTRIBUTING that sends people to private reporting while it's turned off
+  now says so.
+
 ## What this doesn't show
 
-- The young repos' ✗ weren't audited one by one, so their false ✗ rate is unmeasured.
-- 33 repos is a small sample (21 Python, 12 others), and the young repos' ✗
-  weren't audited one by one.
+- 33 repos is a small sample (21 Python, 12 others). The young repos' ✗ were
+  audited once (round 4), by an agent with read-only API access, not by the
+  repos' maintainers.
 - Organisation members whose membership is private look like outside contributors
   to anyone outside the organisation. This run used a token from outside every
   organisation, so some "waiting" items on org repos could have hidden member
