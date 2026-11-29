@@ -23,7 +23,33 @@ TAG = re.compile(r"<[^>]+>")
 IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 LINK = re.compile(r"\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])")
 ALERT = re.compile(r"\[!\w+\]")  # GitHub's > [!NOTE] markers
-CODE_SPAN = re.compile(r"(`+)(.+?)(?<!`)\1(?!`)")
+BACKTICKS = re.compile(r"`+")
+
+
+def strip_code_spans(line: str) -> str:
+    """The line without inline code spans, in linear time (a regex with a lazy body and
+    a backreference was cubic on a line of backticks)."""
+    from bisect import bisect_right
+
+    out, i = [], 0
+    runs = [(m.start(), m.end()) for m in BACKTICKS.finditer(line)]
+    by_width: dict[int, list[int]] = {}
+    for index, (a, b) in enumerate(runs):
+        by_width.setdefault(b - a, []).append(index)
+    k = 0
+    while k < len(runs):
+        start, end = runs[k]
+        same = by_width[end - start]
+        nxt = bisect_right(same, k)
+        close = same[nxt] if nxt < len(same) else None
+        if close is None:
+            k += 1
+            continue
+        out.append(line[i:start])
+        i = runs[close][1]
+        k = close + 1
+    out.append(line[i:])
+    return "".join(out)
 INLINE_TARGET = re.compile(r"\]\(\s*(<[^>]*>|[^)\s]+)")  # every `](target`, so nested badges yield both
 REF_DEF = re.compile(r"^ {0,3}\[(?!\^)[^\]]+\]:\s*(<[^>]*>|\S+)")  # (?!\^): footnotes aren't links
 HTML_TARGET = re.compile(r"""<(?:img|a)\b[^>]*?\s(?:src|href)\s*=\s*["']([^"']*)["']""", re.I)
@@ -167,7 +193,7 @@ def relative_links(text: str) -> list[str]:
     lines = text.splitlines()
     found: list[str] = []
     for line, skipped in zip(lines, _skipped(lines)):
-        line = "" if skipped else CODE_SPAN.sub("", line)
+        line = "" if skipped else strip_code_spans(line)
         hits = [(m.start(), m[1]) for p in (INLINE_TARGET, HTML_TARGET, REF_DEF) for m in p.finditer(line)]
         for _, raw in sorted(hits):
             if (t := _target(raw)) and t not in found:

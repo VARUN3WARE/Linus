@@ -151,7 +151,7 @@ def install_command(files: dict[str, str], paths: list[str], eco: str | None = "
     if "pyproject.toml" in files:
         try:
             data = tomllib.loads(files["pyproject.toml"])
-        except tomllib.TOMLDecodeError:
+        except (tomllib.TOMLDecodeError, RecursionError):
             data = {}
         extras = (data.get("project") or {}).get("optional-dependencies") or {}
         groups = data.get("dependency-groups") or {}
@@ -180,7 +180,7 @@ def render(snap: launchpad.Snapshot, report: launchpad.Report) -> dict[str, str]
     ci = report.check("ci")
     fields = {
         "name": name, "repo": snap.repo, "install_command": install,
-        "test_command": cmd.command if cmd else TODO_TEST,
+        "test_command": cmd.command if cmd and _plain(cmd.command) else TODO_TEST,
         "promise_text": launchpad.promise_text(report.promise_hours),
         "runtime": {"python": "Python", "node": "Node", "rust": "Rust", "go": "Go"}.get(eco or "", "Runtime"),
         "gfi_body": launchpad.gfi_body(snap, cmd),
@@ -204,6 +204,10 @@ def render(snap: launchpad.Snapshot, report: launchpad.Report) -> dict[str, str]
     if (ci and ci.outcome == launchpad.FAIL and eco == "python" and cmd and cmd.tool == "pytest"
             and not install.startswith("TODO")):
         wanted.append(".github/workflows/tests.yml")
+    # A path whose folder is a file in the repo (a committed `.github` symlink shows up
+    # as a blob) isn't missing: it's something Linus shouldn't write through.
+    blobs = set(snap.paths)
+    wanted = [p for p in wanted if not any("/".join(p.split("/")[:i]) in blobs for i in range(1, p.count("/") + 1))]
     rendered = {}
     for path in wanted:
         text = TEMPLATES[path]
@@ -212,6 +216,12 @@ def render(snap: launchpad.Snapshot, report: launchpad.Report) -> dict[str, str]
         # The CONTRIBUTING line ends in a space when there's no CI line.
         rendered[path] = re.sub(r"[ \t]+\n", "\n", text)
     return rendered
+
+
+def _plain(command: str) -> bool:
+    """A command from the repo that's safe to put in a drafted file: one line, no
+    HTML-comment end, no control characters."""
+    return not re.search(r"[\x00-\x1f\x7f]|-->", command)
 
 
 def origin_repo(url: str) -> str | None:
@@ -239,16 +249,34 @@ def check_dir(directory: Path, repo: str) -> None:
                          "folder outside any clone")
 
 
+def _through_symlink(directory: Path, rel: str) -> bool:
+    current = directory
+    for part in Path(rel).parts[:-1]:
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
+
+
 def write(directory: Path, rendered: dict[str, str], repo: str) -> tuple[list[str], list[str]]:
     """Write the drafts that don't exist yet. Returns (written, skipped)."""
     check_dir(directory, repo)
     written, skipped = [], []
+    root = directory.resolve() if directory.exists() else None
     for rel, text in rendered.items():
         path = directory / rel
-        if path.exists():
+        # Never follow a symlink out of DIR: check every folder on the way, before and after creating it.
+        if _through_symlink(directory, rel):
+            skipped.append(rel)
+            continue
+        if path.exists() or path.is_symlink():
             skipped.append(rel)
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
+        root = root or directory.resolve()
+        if _through_symlink(directory, rel) or not path.parent.resolve().is_relative_to(root):
+            skipped.append(rel)
+            continue
         try:
             with path.open("x") as fh:
                 fh.write(text)

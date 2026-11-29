@@ -15,7 +15,7 @@ from pathlib import Path
 import typer
 from neatlogs import span
 from rich.console import Console
-from rich.markup import escape
+from rich.markup import escape as _escape_markup
 from rich.table import Table
 from typesafe_sdk import Noul
 
@@ -31,6 +31,21 @@ from linus.policy import load as load_policy
 from linus.source import GitHubSource, LocalSource
 from linus.store import Store
 from linus.tracing import init_tracing, shutdown_tracing
+
+# Text from GitHub (titles, logins, file contents) can carry terminal escape sequences
+# that clear the screen, move the cursor over earlier lines or write the clipboard.
+# rich escapes markup but lets ESC through, so control characters go first.
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def escape(text) -> str:
+    return _escape_markup(CONTROL.sub("", str(text)))
+
+
+def plain(text: str) -> str:
+    """Untrusted text for raw output (Markdown, files): no control characters, newlines kept."""
+    return CONTROL.sub("", text)
+
 
 app = typer.Typer(no_args_is_help=True, help="Linus: helps strangers find, use and contribute to your open-source "
                   "project, then pays only for proven work. Starting out? `linus ready OWNER/REPO`. Paying "
@@ -1254,7 +1269,7 @@ def facts_cmd(
     if as_json:
         typer.echo(json.dumps(data, indent=2))
         return
-    text = facts.markdown(data, now)
+    text = plain(facts.markdown(data, now))
     typer.echo(text)
     if out:
         out.write_text(text)

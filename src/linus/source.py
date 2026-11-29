@@ -19,7 +19,10 @@ from pathlib import Path
 from linus.config import Settings
 from linus.github import GitHub, GitHubError, split_repo
 
-LINKED_ISSUE = re.compile(r"(?i)\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?)\s*:?\s+#(\d+)")
+# (?:[ \t]*:)?\s+ rather than \s*:?\s+: the overlapping whitespace runs backtracked
+# quadratically on a PR body of "fix" plus thousands of spaces.
+LINKED_ISSUE = re.compile(r"(?i)\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?)(?:[ \t]*:)?\s+#(\d+)")
+LINK_TEXT_LIMIT = 20_000  # issue links live in a PR's title and opening; bound what the regex sees
 
 
 @dataclass(frozen=True)
@@ -52,7 +55,7 @@ class FileChange:
 
 
 def linked_issues(text: str) -> tuple[int, ...]:
-    return tuple(dict.fromkeys(int(n) for n in LINKED_ISSUE.findall(text)))
+    return tuple(dict.fromkeys(int(n) for n in LINKED_ISSUE.findall(text[:LINK_TEXT_LIMIT])))
 
 
 class LocalSource:

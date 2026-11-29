@@ -65,14 +65,17 @@ def build_diff(files: list[dict]) -> tuple[str, list[FileChange], bool]:
             continue
         old = "/dev/null" if status == "added" else f"a/{f.get('previous_filename') or path}"
         new = "/dev/null" if status == "removed" else f"b/{path}"
-        parts.append(f"diff --git a/{path} b/{path}\n--- {old}\n+++ {new}\n{f['patch']}\n")
+        # Lines over 2,000 characters are dropped: no honest change needs one, and a crafted
+        # one could make the diff checks' regexes run for minutes.
+        patch = "\n".join(line for line in str(f["patch"]).split("\n") if len(line) <= 2_000)
+        parts.append(f"diff --git a/{path} b/{path}\n--- {old}\n+++ {new}\n{patch}\n")
     return "".join(parts), changes, partial
 
 
 def assess(pr: dict, files: list[dict]) -> Finding:
     """Deterministic recommendation for one PR from its metadata and files."""
     diff, changes, partial = build_diff(files)
-    text = f"{pr.get('title', '')}\n{pr.get('body') or ''}"
+    text = f"{pr.get('title', '')}\n{pr.get('body') or ''}"[:20_000]
     s = diffcheck.analyze(diff, changes, text)
     finding = Finding(number=pr["number"], title=pr.get("title", ""), author=(pr.get("user") or {}).get("login", ""),
                       url=pr.get("html_url", ""), first_timer=pr.get("author_association") in FIRST_TIMERS,

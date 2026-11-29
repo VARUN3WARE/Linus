@@ -16,6 +16,19 @@ REPO_RULES = ".github/bounty.yml"
 LEVELS = {"difficulty": 4, "impact": 4, "docs": 3}  # entries each scoring list must have
 
 
+MAX_RULES_BYTES = 64_000
+
+
+class _NoAliases(yaml.SafeLoader):
+    """bounty.yml never needs anchors or aliases, and a few nested aliases in a 2 KB
+    file can expand to gigabytes once an error message prints the value."""
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.AliasEvent):
+            raise yaml.YAMLError("anchors and aliases (*name) aren't allowed in bounty.yml")
+        return super().compose_node(parent, index)
+
+
 class PolicyError(ValueError):
     """bounty.yml is missing something or has a value Linus can't use."""
 
@@ -71,10 +84,12 @@ def _section(data: dict, key: str) -> dict:
 
 def parse(raw: bytes, origin: str = "") -> Policy:
     """Rules from bounty.yml bytes, with a plain-English error for anything wrong."""
+    if len(raw) > MAX_RULES_BYTES:
+        raise PolicyError(f"bounty.yml is {len(raw):,} bytes; rules fit in well under {MAX_RULES_BYTES:,}")
     try:
-        data = yaml.safe_load(raw)
-    except yaml.YAMLError as exc:
-        raise PolicyError(f"not valid YAML: {exc}") from exc
+        data = yaml.load(raw, Loader=_NoAliases)  # noqa: S506 - a SafeLoader subclass
+    except (yaml.YAMLError, RecursionError) as exc:
+        raise PolicyError(f"not valid YAML: {exc}"[:300]) from exc
     if not isinstance(data, dict):
         raise PolicyError("expected sections like `budget:` and `scoring:`")
     budget = _section(data, "budget")

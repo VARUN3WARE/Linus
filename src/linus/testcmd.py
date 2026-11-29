@@ -114,7 +114,7 @@ def _npm_test_script(text: str) -> str | None:
 
     try:
         scripts = json.loads(text).get("scripts") or {}
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         return None
     if not isinstance(scripts, dict):
         return None
@@ -141,7 +141,7 @@ def _from_ci(workflows: dict[str, str]) -> list[TestCommand]:
     for path in sorted(workflows):
         try:
             doc = yaml.safe_load(workflows[path])
-        except (yaml.YAMLError, ValueError):  # ValueError: e.g. an impossible date
+        except (yaml.YAMLError, ValueError, RecursionError):  # ValueError: e.g. an impossible date
             continue
         jobs = doc.get("jobs") if isinstance(doc, dict) else None
         for job in jobs.values() if isinstance(jobs, dict) else ():
@@ -199,7 +199,7 @@ def _test_line(line: str) -> tuple[str, str] | None:
 def _pyproject_uses_pytest(text: str) -> bool:
     try:
         data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+    except (tomllib.TOMLDecodeError, RecursionError):
         return False
     if "pytest" in _table(data, "tool"):
         return True  # [tool.pytest.ini_options], or pytest 9's native [tool.pytest]

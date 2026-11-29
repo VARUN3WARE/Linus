@@ -506,9 +506,29 @@ def _code_text(text: str) -> str:
     return "\n".join(parts)
 
 
+MAX_TEXT, MAX_LINE = 256_000, 2_000
+
+
+def bounded(text: str) -> str:
+    """Repo text cut to a size the Markdown regexes handle in bounded time: at most
+    256 KB, and lines over 2,000 characters blanked (no heading or sentence is that
+    long; a crafted one could make a regex run for minutes)."""
+    return "\n".join(line if len(line) <= MAX_LINE else "" for line in text[:MAX_TEXT].split("\n"))
+
+
 def strip_comments(text: str) -> str:
-    """HTML comments blanked out (line count kept): READMEs hide generator code in them."""
-    return re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
+    """HTML comments blanked out (line count kept): READMEs hide generator code in them.
+    A scan, not a regex: `<!--.*?-->` was quadratic on many unclosed comments."""
+    out, i = [], 0
+    while (start := text.find("<!--", i)) != -1:
+        end = text.find("-->", start + 4)
+        if end == -1:
+            break
+        out.append(text[i:start])
+        out.append("\n" * text.count("\n", start, end + 3))
+        i = end + 3
+    out.append(text[i:])
+    return "".join(out)
 
 
 def code_blocks(text: str) -> list[str]:
@@ -564,7 +584,9 @@ def html_intro(text: str) -> str | None:
     head = re.split(r"(?m)^##\s", text, maxsplit=1)[0]
     for chunk in re.split(r"<br\s*/?>|</p>|</h\d>|\n\s*\n", head):
         words = re.sub(r"<[^>]+>", " ", chunk)
-        words = re.sub(r"!\[[^\]]*\]\([^)]*\)|\[!\[.*?\]\(.*?\)\]\(.*?\)", " ", words)
+        # Images, then the empty link left around a badge: no nested lazy groups (they were cubic).
+        words = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", words)
+        words = re.sub(r"\[\s*\]\([^)]*\)", " ", words)
         line = " ".join(words.split())
         if len(re.findall(r"[A-Za-z]\w+", line)) >= 4 and not line.startswith(("#", "[", "|")):
             return line
@@ -613,7 +635,7 @@ def user_install(snap: Snapshot) -> str:
     if eco == "node":
         try:
             package = json.loads(snap.files.get("package.json", "{}"))
-        except ValueError:
+        except (ValueError, RecursionError):
             package = {}
         if not isinstance(package, dict) or package.get("private") or not package.get("name"):
             return clone  # an app, not a published package: an npm name would be someone else's
@@ -621,7 +643,7 @@ def user_install(snap: Snapshot) -> str:
     if eco == "rust":
         try:
             crate = (tomllib.loads(snap.files.get("Cargo.toml", "")).get("package") or {}).get("name")
-        except tomllib.TOMLDecodeError:
+        except (tomllib.TOMLDecodeError, RecursionError, AttributeError):
             crate = None
         if not crate:
             return clone
@@ -632,7 +654,7 @@ def user_install(snap: Snapshot) -> str:
         return f"go get {module.group(1)}" if module else clone
     try:
         name = (tomllib.loads(snap.files.get("pyproject.toml", "")).get("project") or {}).get("name")
-    except tomllib.TOMLDecodeError:
+    except (tomllib.TOMLDecodeError, RecursionError, AttributeError):
         name = None
     if name:
         return f"pip install {name}"
@@ -749,7 +771,7 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
         for check_id in readme_ids:
             add(check_id, "find", UNKNOWN, missing("readme") or "no README yet")
     else:
-        text = strip_comments(snap.readme_text)
+        text = bounded(strip_comments(snap.readme_text))
         markdown = snap.readme_path.lower().endswith(MARKDOWN)
         if gap := missing("readme_text"):
             for check_id in readme_ids[:4]:
@@ -904,6 +926,7 @@ def assess(snap: Snapshot, *, promise_hours: int = DEFAULT_PROMISE_H, now: datet
     # account's defaults from OWNER/.github (GitHub shows those on every repo).
     contrib_key, contrib_label, contrib_gap = locate(snap, CONTRIBUTING_RX)
     contrib = snap.files.get(contrib_key or "")
+    contrib = bounded(contrib) if contrib is not None else None
     if tree_gap:
         add("contributing", "contribute", UNKNOWN, tree_gap)
     elif contrib_gap:
