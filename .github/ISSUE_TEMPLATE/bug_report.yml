@@ -1,0 +1,71 @@
+name: Bug report — Linus itself
+description: Crash, wrong result, or regression in this repo (CLI, sandbox, evals, docs). Prefer Maintainer / Hunter / Approver forms when the issue is role-specific.
+title: "[bug] "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For defects in Linus (this repository): CLI, sandbox, gates, allocation, evals, docs.
+        If you are running a bounty pool, hunting, or approving payouts, prefer those templates so we get the right fields.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - CLI / commands
+        - Sandbox / Docker
+        - Gates / JEV / oracle
+        - Allocation / scoring / anti-gaming
+        - Ledger / receipts
+        - GitHub integration (--comment, labels, publish)
+        - ready / pulse / triage / facts / launchpad
+        - Evals / scorecard / demo
+        - Docs
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      value: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+      description: Include command + stderr. Redact secrets. Run id / neatlogs if relevant.
+      render: shell
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Linus commit or tag
+      placeholder: 70a84aa · main
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: overlap
+    attributes:
+      label: Template check
+      options:
+        - label: This is not better filed as Maintainer, Hunter, or Approver
+          required: true

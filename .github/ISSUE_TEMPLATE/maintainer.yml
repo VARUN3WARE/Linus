@@ -1,0 +1,102 @@
+name: Maintainer — using Linus on my repo
+description: Bounty-pool maintainers running ready / init / close / approve on their own repos.
+title: "[maintainer] "
+labels: ["maintainer", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For maintainers who fund a bounty pool and run Linus on their GitHub repos.
+        Use this when `ready`, `init`, `close`, `status`, or `approve` misbehaves on **your** pool — not for proposing payouts (use the Approver form) or for filing a generic Linus bug.
+
+  - type: dropdown
+    id: command
+    attributes:
+      label: Which command is involved?
+      description: Pick the primary command. Add others in the description if a multi-step flow failed.
+      options:
+        - linus ready
+        - linus init
+        - linus close
+        - linus status
+        - linus approve
+        - linus doctor
+        - linus payouts
+        - other / multi-step
+    validations:
+      required: true
+
+  - type: input
+    id: repo
+    attributes:
+      label: Target repo
+      description: OWNER/REPO you passed to Linus (or "local demo" if not using --github).
+      placeholder: acme/widgets
+    validations:
+      required: true
+
+  - type: input
+    id: period
+    attributes:
+      label: Period / run id (if close or approve)
+      description: e.g. last, 2026-10, or the run id from the Bounty close issue.
+      placeholder: last · run-…
+    validations:
+      required: false
+
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Where did it fail?
+      options:
+        - Before any GitHub writes (doctor / ready / init checks)
+        - Init (labels, bounty.yml, sandbox image)
+        - Close (verdicts, sandbox, JEV, allocation)
+        - Post-close GitHub comments / Bounty close issue
+        - Approve / ledger append
+        - Payouts CSV / status view
+        - Unsure
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+      placeholder: e.g. close should propose payouts for labelled bounty PRs and post one comment per PR.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead?
+      description: Paste the failing command, stderr, and any neatlogs / run id if you have them. Redact tokens and keys.
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Docker version, `uv run linus doctor` summary (keys present/absent is enough — do not paste secrets).
+      value: |
+        - OS:
+        - Docker:
+        - Linus commit / version:
+        - doctor summary:
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Before filing
+      options:
+        - label: I ran `uv run linus doctor` (and `--github OWNER/REPO` if relevant) and the failure is still unexplained
+          required: true
+        - label: Rules live in `.github/bounty.yml` (or I intentionally used `--policy`) and I know which file the close reported
+          required: false
+        - label: This is about running Linus on my pool, not a payout dispute on a single PR (use Approver) or a cold-start/contributor question (use Hunter)
+          required: true

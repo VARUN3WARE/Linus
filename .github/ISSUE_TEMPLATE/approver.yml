@@ -1,0 +1,80 @@
+name: Approver — ledger / approve / receipt
+description: Human approvers asking about proposals, approve, ledger integrity, receipts, or payouts CSV.
+title: "[approver] "
+labels: ["approver", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For humans who review a month's proposal and book payouts.
+        Models route and flag; tests decide; code does the math; **you** own the money via `linus approve` into a hash-chained ledger. Linus never moves funds.
+
+  - type: dropdown
+    id: topic
+    attributes:
+      label: Topic
+      options:
+        - approve failed or halted
+        - Proposal / invariants look wrong
+        - Ledger hash / linus ledger verification
+        - Receipt re-verify (linus receipt)
+        - Bounty close issue / GitHub sync (--sync-github)
+        - payouts CSV / who gets paid
+        - Flagged PR needs a human call
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: run_id
+    attributes:
+      label: Run id
+      description: From the close output or the Bounty close issue.
+      placeholder: run-…
+    validations:
+      required: true
+
+  - type: input
+    id: repo
+    attributes:
+      label: Repo / pool
+      placeholder: acme/widgets
+    validations:
+      required: true
+
+  - type: input
+    id: period
+    attributes:
+      label: Period
+      placeholder: 2026-10 · last
+    validations:
+      required: false
+
+  - type: textarea
+    id: question
+    attributes:
+      label: What do you need?
+      description: e.g. approve says the proposal changed; ledger fails at entry N; receipt no longer matches sandbox; CSV missing a contributor.
+    validations:
+      required: true
+
+  - type: textarea
+    id: commands
+    attributes:
+      label: Commands and output
+      description: Paste non-secret output from `approve`, `ledger`, `receipt`, `status`, or `payouts`. Redact tokens.
+      render: shell
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Before filing
+      options:
+        - label: I have not edited ledger or receipt files by hand (or I say so above if I did)
+          required: true
+        - label: I understand approve binds to the exact proposal and re-running an approved month should halt
+          required: true
+        - label: This is about approval / ledger / receipt integrity, not maintainer setup or hunter eligibility
+          required: true
