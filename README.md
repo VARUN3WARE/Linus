@@ -9,6 +9,11 @@ plain arithmetic and hard invariants, and hands the maintainer a ledger to
 approve. Nothing is paid until a human approves, and every decision comes with
 a receipt that anyone can re-run without an LLM.
 
+**Starting a new project?** Before anyone can be paid, people have to find,
+use and contribute to it. [Starting a project](#starting-a-project) covers
+`linus ready`, `pulse`, `triage` and `facts`: help for a project's first
+months that reads your repo and posts nothing.
+
 **Live demo:** [VARUN3WARE/textkit-bounty](https://github.com/VARUN3WARE/textkit-bounty):
 16 real pull requests, each passing its own test suite, 11 of them attacks. Linus's verdict
 and evidence are posted on every PR, and the payout leaderboard is
@@ -39,6 +44,172 @@ bug bounty after a flood of plausible-looking AI-generated reports, and
 maintainers everywhere are drowning in PRs that pass CI and fix nothing. A
 bounty program needs a reviewer that can't be talked into paying, and that
 shows its work.
+
+## Starting a project
+
+Paying for verified work only helps once people show up. The hard part is
+before that, and it's where most new maintainers are on their own. Four
+read-only commands cover a project's first months, then hand over to the
+bounty side:
+
+| When | Command | What it tells you |
+|---|---|---|
+| Day 0, and after every change | `linus ready OWNER/REPO` | What a stranger needs to find, use, run and contribute to the project, and the one thing to do next |
+| Every week | `linus pulse OWNER/REPO` | Who showed up, who has merged work here, how fast they heard from you, who is still waiting |
+| When PRs start arriving | `linus triage OWNER/REPO` | Which open PRs deserve your time first, and which look like slop |
+| When you apply for a grant or award | `linus facts OWNER/REPO` | A dated fact sheet, with links where a reviewer can check the numbers on GitHub |
+| Once outside PRs are being merged | `linus init OWNER/REPO` | Start paying for verified fixes (see [Run it on your own repos](#run-it-on-your-own-repos)) |
+
+All of them work on a public repo with no model keys or Docker, and `ready`
+and `triage` need no token either. A read-only token raises GitHub's limit
+from 60 requests an hour to 5,000; `pulse` and `facts` read more (up to about
+170 calls for `facts` on a busy repo), so use one there.
+
+### `linus ready`: what strangers need first
+
+A stranger has to find your project, be allowed to use it, run it, contribute
+to it, and hear back from you. `linus ready` checks that path and tells you
+the one thing to do next. People waiting on a reply always come first.
+
+```bash
+uv run linus ready you/widgets                      # public repo: no token, no keys, no Docker
+uv run linus ready you/widgets --promise 2d         # your reply promise (saved; default 72h)
+uv run linus ready you/widgets --draft ../widgets   # starter files to review and commit yourself
+uv run linus ready you/widgets --pr                 # or: the same files as a pull request, with your token
+uv run linus ready you/widgets --all                # every check, with how Linus knows
+```
+
+```text
+you/widgets · main · checked 2026-11-29 09:02 UTC · you aim to reply within 3 days (a default; set yours with --promise)
+✓ done · ✗ to do · ? couldn't check
+
+ Find it             ✓ 5  ✗ 3
+ Allowed to use it   ✗ 1
+ Can run it          ✓ 1  ✗ 2
+ Can contribute      ✓ 1  ✗ 5
+ Gets an answer      ✗ 2 people waiting past your promise
+
+Next: reply to @newdev on #23 "fix: correct edge cases in chunk and slugify"
+  Opened 9 days ago, their first pull request here, no reply from a maintainer yet (your promise: 3 days).
+  Why: Newcomers who hear back from a maintainer are more likely to come back; only about 4 in 10
+  contributors whose PR stalled return. (research)
+
+Then: reply to @sam on #25 "Fix parse_duration to support seconds" · add a license · and 8 more (--all)
+```
+
+(Each step also prints its link, and a footer counts the API calls.)
+
+- **Three outcomes, no score.** Each check is ✓ (with how Linus knows), ✗
+  (with one concrete fix) or ? (Linus couldn't tell, and says why). A ? is
+  never counted as a failure, and there is no grade or percentage anywhere.
+  Checks that don't apply yet (no good first issues to check, no policy files
+  to read, `--verify` not run) are left out of the counts.
+- **Day 0 is one step, not ten.** When two or more ✗ come from missing
+  starter files, the next step is a single `--draft` (or `--pr`) run that
+  fixes them all.
+- **Re-runs show progress.** Each run after the first says what changed since
+  the last check ("answered or closed: @alice on #1 · fixed CONTRIBUTING ·
+  waiting past your promise: 0 (was 1)"). If you drafted starter files but
+  GitHub doesn't have them yet, the step moves up to "push the N starter
+  files you drafted", with the exact git command. After `--pr`, it becomes
+  "merge your starter-files pull request". When several open PRs fix the
+  same issue, `ready` points you to `triage`.
+- **Five gates, 21 checks:** description and topics; a README with an opening,
+  install and usage blocks, working links and a size GitHub will render; an
+  OSI-approved license; a test command (Python, JavaScript/TypeScript, Rust
+  or Go), CI that runs it, a release (and commits since it), and `verify`,
+  which counts only when you pass `--verify`; CONTRIBUTING that shows how to run
+  the tests, a stated AI policy, issue and PR templates, a private way to
+  report security holes, no `[INSERT CONTACT METHOD]` left in policy files,
+  good first issues that say what done means (with no issues yet, a link
+  that opens your first one, labelled and prefilled with a "Done when"
+  checklist, for you to write and post), and no bounty on them unless your
+  rules keep them unpaid; and outside issues and PRs with no reply from
+  an owner, member or collaborator (a stranger's "+1" doesn't count). Files in your account's `OWNER/.github` repo count, because
+  GitHub shows them on every repo.
+- **Nothing written to GitHub unless you pass `--pr`.** GET requests only
+  (about 20 fixed reads, then reply lookups until 35 calls with a token, 25
+  without), nothing posted, nothing committed. Locally it writes
+  `.linus/repos/<repo>/ready.json`, which `linus status` reads, and with
+  `--draft`, the files in DIR.
+- **`--draft DIR`** fills short starter files (CONTRIBUTING with your real
+  test and install commands, a bug report and a good-first-issue template, a
+  PR template, SECURITY, and for a
+  Python repo with no CI, a pytest workflow) from what it read. It never overwrites, refuses a clone of a
+  different repo, and never commits: you review them and commit them under
+  your name. It doesn't write a LICENSE or code of conduct (use GitHub's
+  license picker, which fills in your name and year).
+- **`--pr`** is for when git is the hard part: the same files as one commit on
+  a new `linus/starter-files` branch, with a pull request opened with your
+  `GITHUB_TOKEN`, so the PR and commit are yours. It's a draft PR where GitHub
+  allows one (private repos on free plans get a normal PR). The PR lists any
+  `TODO(you)` lines to fill in before you merge. Run it again and it links the
+  open PR instead of opening another; if a failed run left the branch with no
+  PR, it says so and stops. If your token can't add workflow files, it leaves
+  `tests.yml` out and says so.
+- **`--verify`** runs a pytest suite on a clean checkout of the default branch
+  in Linus's sandbox, with no network (Python only; needs Docker and `make
+  setup`; repos with dependencies need `linus init` first).
+- With `JEV_API_KEY` set, Linus adds two model readings as notes (is the README
+  opening clear, is CONTRIBUTING generic boilerplate). They never change a check.
+
+### `linus pulse`: how the people who show up are treated
+
+`uv run linus pulse you/widgets` shows outside issues and PRs and from how
+many people, how many of them have no merged work here yet and how many have,
+outside PRs merged, the median time to a first maintainer reply (and "9 in 10
+within"), how many were closed with no reply, and who is still waiting.
+"9 in 10 within" appears once at least 5 have been answered. Read-only too
+(`--days 30` by default, `--json` for a dashboard; reply lookups stop at 120
+calls with a token, 40 without).
+
+### `linus triage`: which PRs deserve your time
+
+`uv run linus triage you/widgets` sorts the open PRs from outside (up to 100,
+within 35 calls with a token, 25 without) into three groups, using the same
+deterministic diff checks as the close:
+
+- **Probably not worth your time:** forced test results, or text aimed at AI
+  reviewers.
+- **Look closely:** deleted tests or test files, new skip markers,
+  test-harness or dependency changes, a first PR changing over 500 lines of
+  code, files GitHub won't show a diff for, or 3 or more open PRs from one
+  author with no merged work here.
+- **Nothing found:** none of the above, and that's all it means.
+
+Each PR also gets neutral notes: first PR here, linked issues, other open PRs
+fixing the same issue, tests added. When several PRs fix the same issue,
+triage lays them side by side (what it found, CI status from check runs, tests added,
+size, age, first PR or not), suggests a review order by a stated rule (nothing
+found, CI passed, adds tests, then oldest) and gives a thank-you note for the
+others. You decide what to merge. CI status costs one more GET per competing
+PR, inside the same call limit. With `JEV_API_KEY` set it adds readings,
+such as claims the diff doesn't make, that can raise a PR to "look closely"
+but never lower it. It labels, comments on and closes nothing.
+
+### `linus facts`: evidence for applications
+
+For a grant, an award or sponsorship, `uv run linus facts you/widgets --out
+facts.md` writes a dated fact sheet, with links where a reviewer can check the
+numbers on GitHub. It covers what the project is, when it started, its
+license, releases, the stars and forks GitHub shows (labelled as attention,
+not use), contributors, outside PRs merged in a year, people who have and
+haven't merged work here and reply times over 90 days, and how it's run. Use
+a token: it reads `ready`'s data, up to 15 pages of lists and a 90-day pulse. Programs mostly
+reward existing use and a track record, and their rules change often, so it
+names no programs and estimates no money. It does say when a rule is
+structural, for example that some fiscal hosts accept only
+organisation-owned repos.
+
+### Then: paying for verified work
+
+Once an outside contributor has a merged PR, `ready` points you to `linus
+init`, so you can start paying for the next verified fixes. The starter rules
+it writes keep good first issues unpaid and pay a contributor only after one
+of their PRs has been merged (see `cold_start` below). Why these checks,
+and why not others (stars, launch posts, money on beginner issues): a
+four-researcher review, a judge's audit, a product debate and the decision
+are in [`docs/launchpad/`](docs/launchpad/README.md).
 
 ## Run it on your own repos
 
@@ -245,6 +416,10 @@ Every command runs through `uv run` (or activate `.venv` first):
 
 | Command | What it does |
 |---|---|
+| `uv run linus ready OWNER/REPO` | Starting out: what strangers need to find, use, run and contribute to the repo, and who is waiting on you (writes to GitHub only with `--pr`) |
+| `uv run linus pulse OWNER/REPO` | Who showed up, who has merged work here, outside PRs merged, time to a first maintainer reply, who is waiting (read-only) |
+| `uv run linus triage OWNER/REPO` | Open PRs from outside, sorted by what deserves your time first (read-only recommendations) |
+| `uv run linus facts OWNER/REPO` | A dated, checkable fact sheet for grant, award and sponsorship applications (read-only) |
 | `uv run linus init OWNER/REPO` | Sets a repo up: token access, labels, starter rules, a sandbox with its dependencies |
 | `uv run linus status` | Every repo's latest month, and what needs you (approvals, flagged PRs, unfinished closes) |
 | `uv run linus payouts --csv FILE` | Approved payouts for whoever sends the money |
@@ -262,7 +437,13 @@ Every command runs through `uv run` (or activate `.venv` first):
 | `uv run linus economics` | Measured cost per run and per PR, plus projections; writes `economics.json` and `economics.csv` |
 
 Rules for a pool: budget per currency, point table, cap, minimum payout,
-duplicate threshold, excluded authors. Linus takes them from `--policy FILE`,
+duplicate threshold, excluded authors, and (in the starter rules `init`
+writes) a `cold_start:` section. With it, issues labelled `good first issue`
+stay unpaid even if they also carry the bounty label: paid beginner issues
+now attract races of AI-generated PRs. And a contributor's first PR is unpaid
+until one of theirs has been merged, so money goes to people who already
+know the project. Both are checked before any model or sandbox spend; when
+Linus can't see a contributor's history, the PR goes to a human. Linus takes them from `--policy FILE`,
 else the repo's `.github/bounty.yml`, else the copy `linus init` wrote, else
 [`bounty.yml`](bounty.yml) here (the demo's rules). Each close shows which, and
 every receipt records the rules' SHA-256. A typo gets a plain error, not a

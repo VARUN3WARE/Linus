@@ -15,23 +15,41 @@ from pathlib import Path
 import typer
 from neatlogs import span
 from rich.console import Console
+from rich.markup import escape as _escape_markup
 from rich.table import Table
 from typesafe_sdk import Noul
 
 from linus import demo as demo_mod
-from linus import economics, evals, github_report, ledger, manage, publish, report, repos, sandbox
+from linus import drafts, economics, evals, facts, github_report, launchpad, ledger, manage, publish, pulse, report, repos, sandbox, triage
 from linus.close import Close, Halted
 from linus.config import Settings, load_settings
-from linus.github import BOUNTY_LABEL, VERDICT_LABELS, GitHub, GitHubError
+from linus.github import BOUNTY_LABEL, VERDICT_LABELS, GitHub, GitHubError, split_repo
 from linus.jev import Jev
 from linus.llm import Generator
 from linus.policy import REPO_RULES, Policy, PolicyError, parse, starter
+from linus.policy import load as load_policy
 from linus.source import GitHubSource, LocalSource
 from linus.store import Store
 from linus.tracing import init_tracing, shutdown_tracing
 
-app = typer.Typer(no_args_is_help=True, help="Linus: pays only for proven open-source work. "
-                  "New here? `linus init OWNER/REPO` sets up one of your repos.")
+# Text from GitHub (titles, logins, file contents) can carry terminal escape sequences
+# that clear the screen, move the cursor over earlier lines or write the clipboard.
+# rich escapes markup but lets ESC through, so control characters go first.
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def escape(text) -> str:
+    return _escape_markup(CONTROL.sub("", str(text)))
+
+
+def plain(text: str) -> str:
+    """Untrusted text for raw output (Markdown, files): no control characters, newlines kept."""
+    return CONTROL.sub("", text)
+
+
+app = typer.Typer(no_args_is_help=True, help="Linus: helps strangers find, use and contribute to your open-source "
+                  "project, then pays only for proven work. Starting out? `linus ready OWNER/REPO`. Paying "
+                  "contributors? `linus init OWNER/REPO`.")
 # LINUS_RECORD=out.svg saves the session as a terminal screenshot.
 _RECORD = os.getenv("LINUS_RECORD")
 console = Console(record=bool(_RECORD), width=132 if _RECORD else None)
@@ -198,8 +216,9 @@ def _source(settings: Settings, github: str | None = None, period: str | None = 
     if github:
         period = _period(period)
         try:
-            return GitHubSource(github, settings, period, demo_authors,
-                                issue_labels=policy.issue_labels if policy else ("bounty",))
+            # Issues with unpaid labels are read too, so cold_start can see every linked issue.
+            labels = tuple(dict.fromkeys((*policy.issue_labels, *policy.unpaid_labels))) if policy else ("bounty",)
+            return GitHubSource(github, settings, period, demo_authors, issue_labels=labels)
         except ValueError as exc:
             console.print(f"[red]{exc}[/]")
             raise typer.Exit(1) from exc
@@ -718,6 +737,8 @@ def init(
     console.print("  5. Hand finance the list: [bold]uv run linus payouts --csv payouts.csv[/]")
     console.print(f"Try it now on this month's PRs: [bold]uv run linus close --github {repo}[/] "
                   "(no --comment: nothing is posted).")
+    console.print(f"New to running an open project? [bold]uv run linus ready {repo}[/] shows what strangers "
+                  "need first.")
 
 
 def _sources(store: Store) -> dict[str, str]:
@@ -737,9 +758,18 @@ def status() -> None:
     db = settings.state_dir / "linus.db"
     runs = Store(db).runs() if db.exists() else []
     view = manage.overview(runs, repos.registered(settings.state_dir))
+    readiness = launchpad.status_lines(settings.state_dir)
+    if readiness:
+        console.print("[bold]Readiness[/] (from `linus ready`)")
+        for line in readiness:
+            console.print(f"  • {escape(line)}")
     if not view["repos"]:
-        console.print("No repos yet. Start with [bold]uv run linus init OWNER/REPO[/].")
+        if not readiness:
+            console.print("No repos yet. Starting a project? [bold]uv run linus ready OWNER/REPO[/]. "
+                          "Paying contributors? [bold]uv run linus init OWNER/REPO[/].")
         return
+    if readiness:
+        console.print()
     table = Table(title="Linus · your repos")
     table.add_column("repo", overflow="fold")
     table.add_column("month", no_wrap=True)
@@ -800,7 +830,453 @@ def payouts(
                   "the hash-chained ledger and its receipts.[/]")
 
 
+# -- starting a project: linus ready ----------------------------------------------------
+
+def _write_client(settings: Settings) -> GitHub:
+    """The client for `ready --pr`'s writes: no redirects (a POST must not turn into a GET)."""
+    return GitHub(settings.github_token)
+
+
+REPO_URL = re.compile(r"^(?:https?://)?(?:www\.)?github\.com/([^/\s]+/[^/\s#?]+?)(?:\.git)?(?:[/#?].*)?$", re.I)
+TAGS = {"studies": "research", "fact": "fact", "convention": "common practice"}
+
+
+def _repo_arg(text: str) -> str:
+    """OWNER/REPO, also from a pasted https://github.com/OWNER/REPO link."""
+    m = REPO_URL.match((text or "").strip())
+    return m.group(1) if m else (text or "").strip()
+
+
+def _ready_client(settings: Settings) -> GitHub:
+    """The GitHub client for `ready` (a seam for tests). GET only, so it follows
+    redirects: a renamed repo still opens."""
+    return GitHub(settings.github_token, follow_redirects=True)
+
+
+def _bounty_rules(settings: Settings, snap: launchpad.Snapshot) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(labels that mean money, labels that stay unpaid), from the rules `close` would use:
+    the repo's published .github/bounty.yml first, else the copy `init` wrote."""
+    labels, unpaid = {BOUNTY_LABEL[0]}, set()
+    try:
+        if REPO_RULES in snap.files:
+            rules = parse(snap.files[REPO_RULES].encode(), f"{snap.repo}:{REPO_RULES}")
+        elif (local := repos.home(settings.state_dir, snap.repo) / "bounty.yml").exists():
+            rules = load_policy(local)
+        else:
+            rules = None
+    except (PolicyError, OSError):
+        rules = None  # broken rules are `close`'s to report; `ready` just won't assume protection
+    if rules:
+        labels |= set(rules.issue_labels)
+        unpaid |= set(rules.unpaid_labels)
+    return tuple(sorted(labels)), tuple(sorted(unpaid))
+
+
+def _promise(settings: Settings, repo: str, given: str | None) -> tuple[int, bool]:
+    """(hours, is_default): --promise if given, else the one saved last time, else 72h."""
+    if given:
+        return launchpad.parse_promise(given), False
+    saved = launchpad.load(settings.state_dir, repo)
+    if saved and not saved.get("promise_is_default", True):
+        return int(saved["promise_hours"]), False
+    return launchpad.DEFAULT_PROMISE_H, True
+
+
+def _print_ready(rep: launchpad.Report, all_: bool, footer: list[str], since: str = "") -> None:
+    when = rep.checked_at[:16].replace("T", " ")
+    promise = launchpad.promise_text(rep.promise_hours)
+    default = " (a default; set yours with --promise)" if rep.promise_is_default else ""
+    console.print(f"[bold]{escape(rep.repo)}[/] · {escape(rep.default_branch)} · checked {when} UTC · "
+                  f"you aim to reply within {promise}{default}")
+    console.print("[dim]✓ done · ✗ to do · ? couldn't check[/]")
+    if since:
+        console.print(escape(since))
+    console.print()
+    counts = rep.gates()
+    colors = {"pass": "green", "fail": "red", "unknown": "yellow"}
+    for gate, title in launchpad.GATES.items():
+        if gate == "answer" and (check := rep.check("waiting")):
+            line = f"[{colors[check.outcome]}]{launchpad.MARK[check.outcome]}[/] {escape(check.how)}"
+        else:
+            line = "  ".join(f"[{colors[k]}]{launchpad.MARK[k]} {n}[/]" for k, n in counts[gate].items() if n)
+        console.print(f" {title:<19} {line}")
+    within = [w for w in rep.waiting if not w["overdue"]]
+    if within:
+        console.print(" " * 21 + "waiting, within your promise: " + ", ".join(
+            f"#{w['number']} @{escape(w['author'])} ({launchpad.ago(w['age_hours'])})" for w in within[:5]))
+    for note in rep.notes:
+        console.print(f"[yellow]Note:[/] {escape(note)}")
+    console.print()
+    if rep.next:
+        first = rep.next[0]
+        console.print(f"[bold]Next:[/] {escape(first['title'])}")
+        console.print(f"  {escape(first['detail'])}")
+        if first["why"]:
+            console.print(f"  Why: {escape(first['why'])} ({TAGS.get(first['tag'], first['tag'])})")
+        if first["fix"]:
+            console.print(f"  Fix: {escape(first['fix'])}")
+        check = rep.check(first["id"]) if first["kind"] == "check" else None
+        if check and check.model_note:
+            console.print(f"  [dim]{escape(check.model_note)}[/]")
+        if first["url"]:
+            console.print(f"  {first['url']}", soft_wrap=True)  # a hard-wrapped link can't be clicked or copied
+        rest = [escape(s["title"]) for s in rep.next[1:3]]
+        if rest:
+            console.print()
+            console.print("[bold]Then:[/] " + " · ".join(rest)
+                          + (f" · and {len(rep.next) - 3} more (--all)" if len(rep.next) > 3 else ""))
+    else:
+        console.print("[green]Nothing to fix, and nobody is waiting past your promise.[/]")
+    if all_:
+        console.print()
+        console.print("[bold]Every check[/]")
+        for gate, title in launchpad.GATES.items():
+            console.print(f"[bold]{title}[/]")
+            for c in (c for c in rep.checks if c.gate == gate):
+                mark = f"[{colors[c.outcome]}]{launchpad.MARK[c.outcome]}[/]"
+                console.print(f"  {mark} {escape(launchpad.NAMES.get(c.id, c.id))}: {escape(c.how)}", soft_wrap=True)
+                if c.outcome == "fail" and c.fix:
+                    console.print(f"      Fix: {escape(c.fix)}", soft_wrap=True)
+                if c.url and c.outcome == "fail":
+                    console.print(f"      {c.url}", soft_wrap=True)
+                if c.model_note:
+                    console.print(f"      [dim]{escape(c.model_note)}[/]", soft_wrap=True)
+    console.print()
+    for line in footer:
+        console.print(f"[dim]{line}[/]")
+
+
+@app.command(rich_help_panel="Start your project")
+def ready(
+    repo: str = typer.Argument(..., metavar="OWNER/REPO", help="A repo you're starting, e.g. you/widgets."),
+    promise: str = typer.Option(None, "--promise", metavar="DURATION",
+                                help="How fast you promise to reply to new issues and PRs, e.g. 72h or 3d. "
+                                "Saved for next time (default 72h)."),
+    all_: bool = typer.Option(False, "--all", help="Show every check, not just what to do next."),
+    as_json: bool = typer.Option(False, "--json", help="Print the report as JSON only."),
+    draft: Path = typer.Option(None, "--draft", metavar="DIR",
+                               help="Write starter files the repo is missing (CONTRIBUTING, templates, "
+                               "SECURITY) into DIR, usually your local clone of the repo, for you to review, "
+                               "commit and push. Never overwrites."),
+    verify: bool = typer.Option(False, "--verify", help="Run a pytest suite on a clean checkout in the sandbox "
+                                "(Python only; needs Docker and `make setup`)."),
+    pr: bool = typer.Option(False, "--pr", help="Open a pull request (a draft where GitHub allows) with the starter "
+                            "files the repo is missing, on a new linus/starter-files branch, with your GITHUB_TOKEN. "
+                            "The only option that writes to GitHub."),
+) -> None:
+    """What a stranger needs to find, use, run and contribute to your project, and who is waiting on you.
+
+    Read-only (GET requests only, nothing posted) unless you pass --pr. Works without a token on public repos."""
+    settings = load_settings()
+    repo = _repo_arg(repo)
+    try:
+        split_repo(repo)
+        if promise:
+            launchpad.parse_promise(promise)  # bad input fails before any network
+        if draft is not None:
+            drafts.check_dir(draft, repo)
+        if pr and not settings.github_token:
+            raise ValueError("--pr needs a GITHUB_TOKEN that can write to the repo (Contents and Pull requests: "
+                             "read and write)")
+    except (ValueError, drafts.DraftError) as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(2) from exc
+    gh = _ready_client(settings)
+    now = datetime.now(timezone.utc)
+    try:
+        snap = launchpad.gather(gh, repo, now=now, authenticated=gh.authenticated)
+    except GitHubError as exc:
+        hint = "" if "rate limit" in str(exc).lower() else " Check the name and that GITHUB_TOKEN can see it."
+        console.print(f"[red]Can't open {escape(repo)}:[/] {escape(str(exc))}.{hint}")
+        raise typer.Exit(1) from exc
+    if snap.repo.lower() != repo.lower():
+        snap_note = f"{repo} has moved to {snap.repo}; checked {snap.repo}."
+    else:
+        snap_note = ""
+    hours, is_default = _promise(settings, snap.repo, promise)  # saved under GitHub's spelling of the name
+    bounty_labels, unpaid_labels = _bounty_rules(settings, snap)
+    rep = launchpad.assess(snap, promise_hours=hours, now=now, bounty_labels=bounty_labels,
+                           unpaid_labels=unpaid_labels, promise_is_default=is_default)
+    if snap_note:
+        rep.notes.insert(0, snap_note)
+    footer = []
+    if verify:
+        if not as_json:
+            console.print("[dim]Running the tests on a clean checkout (--verify) ...[/]")
+        launchpad.apply_verify(rep, launchpad.run_verify(snap, settings.state_dir, settings.github_token))
+    if settings.jev_api_key:
+        try:
+            asked = launchpad.readings(Jev(settings), snap, rep)
+            if asked:
+                footer.append(f"Model readings: {asked} from JEV, shown as notes; they never change a check.")
+        except Exception as exc:  # noqa: BLE001 - a reading is optional, never fatal
+            footer.append(f"Model readings failed: {escape(str(exc))[:160]}")
+    previous = launchpad.load(settings.state_dir, snap.repo)
+    since = launchpad.compare(previous, rep)
+    written: list[str] = []
+    skipped: list[str] = []
+    if draft is not None:
+        written, skipped = drafts.write(draft, drafts.render(snap, rep), snap.repo)
+    opened, pr_error = None, ""
+    if pr:
+        try:
+            opened = drafts.open_pull_request(_write_client(settings), snap, drafts.render(snap, rep))
+        except (drafts.PullRequestError, GitHubError) as exc:
+            pr_error = str(exc)
+    # Starter files drafted or opened as a PR, remembered until GitHub has them.
+    today = now.isoformat(timespec="seconds")
+    drafted = (previous or {}).get("drafted")
+    starter_pr = (previous or {}).get("starter_pr")
+    pushed_before = bool(drafted)
+    if written or skipped:  # skipped files are already in DIR, still to be pushed
+        drafted = {"dir": str(draft.resolve()), "files": written + skipped, "at": today}
+    if opened and opened.get("url"):
+        same = starter_pr and starter_pr.get("url") == opened["url"]
+        starter_pr = {"url": opened["url"], "number": opened.get("number"),
+                      "at": starter_pr["at"] if same else today}
+    elif starter_pr and not pr:
+        # A starter-files PR closed without merging mustn't stay the next step forever.
+        try:
+            number = starter_pr.get("number") or int(str(starter_pr.get("url", "")).rstrip("/").rsplit("/", 1)[-1])
+            if (gh.get(f"/repos/{snap.repo}/pulls/{number}") or {}).get("state") != "open":
+                starter_pr = None
+        except (GitHubError, ValueError):
+            pass  # can't tell: keep it
+    # Forget them only once GitHub has the files (✓), not when Linus couldn't look (?).
+    starter_ids = ("contributing", "templates", "security", "ai-policy")
+    if all(c.outcome == launchpad.PASS for c in rep.checks if c.id in starter_ids):
+        drafted = starter_pr = None
+    if drafted or starter_pr:
+        rep.next = launchpad.next_steps(rep.checks, rep.waiting, rep.promise_hours, snap.repo, drafted, starter_pr)
+    drafted_not_pushed = bool(drafted and pushed_before and not written and any(
+        c.outcome == launchpad.FAIL for c in rep.checks if c.id in starter_ids))
+    if drafted_not_pushed:
+        rep.notes.append(f"{snap.default_branch} doesn't have the starter files you drafted on "
+                         f"{drafted['at'][:10]} yet: {launchpad.push_command(drafted['dir'], drafted['files'])}")
+    launchpad.save(settings.state_dir, rep, drafted, starter_pr)
+    if since is not None:
+        since["drafted_not_pushed"] = drafted_not_pushed
+    if as_json:
+        data = rep.to_json()
+        data["since_last"] = since
+        if draft is not None:
+            data["drafts"] = {"dir": str(draft), "written": written, "skipped": skipped}
+        if pr:
+            data["pull_request"] = opened or {"error": pr_error}
+        typer.echo(json.dumps(data, indent=2))
+        if pr_error:
+            raise typer.Exit(1)
+        return
+    if rep.outside_merged and not (repos.home(settings.state_dir, snap.repo) / "repo.json").exists():
+        footer.insert(0, f"You have outside contributors ({rep.outside_merged} merged PRs from others among your "
+                         "latest 100 closed). When you want to reward the next ones for verified work: "
+                         f"uv run linus init {snap.repo}")
+    left = f", {rep.rate_remaining} left this hour" if rep.rate_remaining else ""
+    footer.append(f"{rep.calls} API calls{left}."
+                  + ("" if gh.authenticated else " No GITHUB_TOKEN: a read-only token raises the limit to 5,000."))
+    if draft is None:
+        wants_draft = any(c.draftable and c.outcome == launchpad.FAIL for c in rep.checks) and not drafted
+        footer.insert(0, "More: --all" + (" · starter files to review: --draft DIR" if wants_draft else ""))
+    _print_ready(rep, all_, [escape(line) for line in footer],
+                 launchpad.since_line(since, rep) if since is not None else "")
+    if draft is not None:
+        console.print()
+        if written:
+            console.print(f"[bold]Drafted into {escape(str(draft))}:[/] " + ", ".join(written))
+        if skipped:
+            console.print("Skipped (already there, left unchanged): " + ", ".join(skipped))
+        if not written and not skipped:
+            console.print("Nothing drafted: Linus couldn't list the repo's files, so it can't tell what's missing."
+                          if "tree" in snap.unknown else "No starter files to draft: GitHub already has them.")
+        if written:
+            console.print("Review them, then commit and push them yourself; they're committed under your name:")
+            console.print(f"  {escape(launchpad.push_command(str(draft), written))}", soft_wrap=True)
+            inside = subprocess.run(["git", "-C", str(draft), "rev-parse", "--show-toplevel"],
+                                    capture_output=True, text=True).returncode == 0
+            if not inside:
+                console.print(f"[yellow]Note:[/] {escape(str(draft))} isn't a git clone: copy these files into your "
+                              f"clone of {escape(snap.repo)} first.")
+    if pr:
+        console.print()
+        if pr_error:
+            console.print(f"[red]No pull request opened:[/] {escape(pr_error)}")
+            raise typer.Exit(1)
+        elif opened.get("nothing_to_add"):
+            console.print("No pull request needed: the repo already has every starter file Linus drafts.")
+        elif opened["created"]:
+            console.print(f"[bold]Opened a draft pull request[/] with {', '.join(opened['files'])}: "
+                          f"{opened['url']}")
+            if opened["left_out"]:
+                console.print(f"Left out {', '.join(opened['left_out'])}: your token can't add workflow files "
+                              "(get it with --draft DIR).")
+            console.print("Review it on GitHub, fill in any TODO(you) lines, then merge it.")
+        else:
+            console.print(f"A starter-files pull request is already open: {opened['url']}")
+
+
+@app.command("pulse", rich_help_panel="Start your project")
+def pulse_cmd(
+    repo: str = typer.Argument(..., metavar="OWNER/REPO", help="A repo you run, e.g. you/widgets."),
+    days: int = typer.Option(30, "--days", min=1, max=365, help="How far back to look."),
+    as_json: bool = typer.Option(False, "--json", help="Print the numbers as JSON only."),
+) -> None:
+    """How the people who show up are treated: who has merged work here yet, merged PRs, time to a first reply.
+
+    Read-only: GET requests only, nothing posted."""
+    settings = load_settings()
+    repo = _repo_arg(repo)
+    try:
+        split_repo(repo)
+    except ValueError as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(2) from exc
+    gh = _ready_client(settings)
+    try:
+        result = pulse.measure(gh, repo, now=datetime.now(timezone.utc), days=days)
+    except GitHubError as exc:
+        console.print(f"[red]Can't read {escape(repo)}:[/] {escape(str(exc))}")
+        raise typer.Exit(1) from exc
+    if as_json:
+        typer.echo(json.dumps(result.to_json(), indent=2))
+        return
+    console.print(f"[bold]{escape(result.repo)}[/] · last {result.days} days "
+                  f"({result.since[:10]} to {result.until[:10]})")
+    console.print()
+    for label, value in pulse.lines(result):
+        console.print(f" {label:<32} {escape(value)}")
+    if result.waiting:
+        console.print()
+        console.print("[bold]Waiting on you:[/]")
+        for w in result.waiting[:5]:
+            console.print(f"  #{w['number']} @{escape(w['author'])} ({launchpad.ago(w['age_hours'])}): "
+                          f"{escape(launchpad.shorten(w['title'], 60))}  {w['url']}")
+    if result.truncated:
+        console.print("[yellow]![/] Over 300 issues and PRs in this window: only the newest 300 were read.")
+    console.print()
+    left = f", {result.rate_remaining} left this hour" if result.rate_remaining else ""
+    console.print(f"[dim]Counts only people outside the project (not owners, members, collaborators or bots). "
+                  f"{result.calls} API calls{left}.[/]")
+
+
+@app.command("triage", rich_help_panel="Start your project")
+def triage_cmd(
+    repo: str = typer.Argument(..., metavar="OWNER/REPO", help="A repo you run, e.g. you/widgets."),
+    as_json: bool = typer.Option(False, "--json", help="Print the findings as JSON only."),
+) -> None:
+    """Which open PRs deserve your time first: forced test results, text aimed at AI reviewers, deleted tests.
+
+    Recommendations only: GET requests, nothing labelled, commented or closed."""
+    settings = load_settings()
+    repo = _repo_arg(repo)
+    try:
+        split_repo(repo)
+    except ValueError as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(2) from exc
+    gh = _ready_client(settings)
+    jev = Jev(settings) if settings.jev_api_key else None
+    try:
+        result = triage.run(gh, repo, jev=jev)
+    except GitHubError as exc:
+        console.print(f"[red]Can't read {escape(repo)}:[/] {escape(str(exc))}")
+        raise typer.Exit(1) from exc
+    if as_json:
+        typer.echo(json.dumps(result, indent=2))
+        return
+    least = "at least " if result["truncated"] else ""
+    n = result["open_outside"]
+    console.print(f"[bold]{escape(result['repo'])}[/] · {least}{n} open PR{'' if n == 1 else 's'} from others"
+                  + (f" ({result['maintainer_prs']} from your team or bots not shown)" if result["maintainer_prs"]
+                     else ""))
+    styles = {triage.SKIP: "red", triage.LOOK: "yellow", triage.REVIEW: "green"}
+    for level in (triage.SKIP, triage.LOOK, triage.REVIEW):
+        group = [f for f in result["findings"] if f["level"] == level]
+        if not group:
+            continue
+        console.print()
+        console.print(f"[bold {styles[level]}]{level.capitalize()}[/] ({len(group)})")
+        for f in group:
+            console.print(f"  #{f['number']} @{escape(f['author'])} {escape(launchpad.shorten(f['title'], 60))}"
+                          f"  [dim]{f['url']}[/]")
+            for reason in f["reasons"]:
+                console.print(f"    - {escape(reason)}")
+            console.print(f"    [dim]{escape(' · '.join(f['notes']))}[/]")
+    if not result["findings"]:
+        console.print("No open pull requests from others.")
+    now = datetime.now(timezone.utc)
+    for issue, group in result["choosing"].items():
+        console.print()
+        console.print(f"[bold]#{issue} has {len(group['prs'])} open PRs.[/] Linus doesn't pick; the facts side by "
+                      "side:")
+        for p in group["prs"]:
+            opened = launchpad._time(p["created_at"])
+            ci = p["ci"] or "?"
+            facts_ = [p["level"], "CI didn't run" if ci == "no check runs" else f"CI {ci}",
+                      "adds tests" if p["adds_tests"] else "no test changes",
+                      f"{p['code_lines']} code lines"]
+            if opened:
+                facts_.append(f"opened {launchpad.ago((now - opened).total_seconds() / 3600)}")
+            if p["first_timer"]:
+                facts_.append("first PR here")
+            console.print(f"  #{p['number']} @{escape(p['author'])}  " + " · ".join(facts_))
+        first = group["review_first"]
+        if first is None:
+            console.print("  None of them was checked (call limit): run triage again later.")
+            continue
+        order_ = ", ".join(f"#{p['number']}" for p in group["prs"] if p["level"] != triage.NOT_CHECKED)
+        console.print(f"  Suggested review order: {order_} (rule: {triage.CHOICE_RULE}). You decide what to merge.")
+        if any(p["ci"] == "no check runs" for p in group["prs"]):
+            console.print("  CI didn't run: for a first-time contributor, GitHub may be waiting for you to click "
+                          "\"Approve and run\" on the PR.")
+        issues_page = f"https://github.com/{result['repo']}/issues"
+        console.print(f'  To the others, once you merge one (change #{first} if you merge another): "Thanks for '
+                      f'working on #{issue}! We merged #{first} for it. Want to pick another issue? {issues_page}"',
+                      soft_wrap=True)
+    if result["unchecked"]:
+        console.print(f"\n[yellow]![/] {len(result['unchecked'])} more not checked (call limit"
+                      + ("" if gh.authenticated else "; a GITHUB_TOKEN raises it") + ")")
+    for error in result["errors"]:
+        console.print(f"[yellow]![/] {escape(error)}")
+    console.print()
+    left = f", {result['rate_remaining']} left this hour" if result["rate_remaining"] else ""
+    console.print("[dim]Recommendations only: Linus labels, comments on and closes nothing. 'Nothing found' "
+                  f"means the checks found nothing, not that the PR is right. {result['calls']} API calls{left}.[/]")
+
+
+@app.command("facts", rich_help_panel="Start your project")
+def facts_cmd(
+    repo: str = typer.Argument(..., metavar="OWNER/REPO", help="A repo you run, e.g. you/widgets."),
+    out: Path = typer.Option(None, "--out", metavar="FILE", help="Also write the sheet to FILE (Markdown)."),
+    as_json: bool = typer.Option(False, "--json", help="Print the facts as JSON only."),
+) -> None:
+    """A dated fact sheet for grant, award and sponsorship applications, each fact with a link to check it.
+
+    Read-only. Names no programs and estimates no money: rules change, so check each program yourself."""
+    settings = load_settings()
+    repo = _repo_arg(repo)
+    try:
+        split_repo(repo)
+    except ValueError as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(2) from exc
+    gh = _ready_client(settings)
+    now = datetime.now(timezone.utc)
+    try:
+        data = facts.gather(gh, repo, now=now)
+    except GitHubError as exc:
+        console.print(f"[red]Can't read {escape(repo)}:[/] {escape(str(exc))}")
+        raise typer.Exit(1) from exc
+    if as_json:
+        typer.echo(json.dumps(data, indent=2))
+        return
+    text = plain(facts.markdown(data, now))
+    typer.echo(text)
+    if out:
+        out.write_text(text)
+        console.print(f"[dim]wrote {escape(str(out))} ({data['calls']} API calls)[/]")
+
+
 # `linus --help` lists commands in the order a maintainer uses them.
-ORDER = ["init", "doctor", "close", "status", "approve", "payouts", "ledger", "receipt",
+ORDER = ["ready", "pulse", "triage", "facts", "init", "doctor", "close", "status", "approve", "payouts", "ledger", "receipt",
          "demo", "eval", "runs", "economics"]
 app.registered_commands.sort(key=lambda c: ORDER.index(c.name or c.callback.__name__))

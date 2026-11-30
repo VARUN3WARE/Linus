@@ -235,3 +235,61 @@ def test_sync_github_needs_an_approved_run(monkeypatch, tmp_path):
     monkeypatch.setenv("LINUS_STATE_DIR", str(tmp_path / "state"))
     result = CliRunner().invoke(cli.app, ["approve", "nope", "--sync-github"])
     assert result.exit_code == 1 and "approve it first" in result.output
+
+
+# -- cold start rules -----------------------------------------------------------------
+
+def test_starter_rules_turn_cold_start_on():
+    rules = policy.parse(policy.starter(500).encode())
+    assert rules.first_pr_unpaid is True and "good first issue" in rules.unpaid_labels
+    shipped = policy.load(ROOT / "bounty.yml")  # the demo month's rules: unchanged behaviour
+    assert shipped.first_pr_unpaid is False and shipped.unpaid_labels == ()
+
+
+@pytest.mark.parametrize("extra, words", [
+    (b"cold_start: yes", "must be a section"),
+    (b"cold_start: {unpaid_labels: good}", "must list label names"),
+    (b"cold_start: {first_pr_unpaid: maybe}", "true or false"),
+    (b"cold_start: {unpaid_labels: [bounty]}", "in both"),
+])
+def test_bad_cold_start_rules_get_a_plain_error(extra, words):
+    with pytest.raises(policy.PolicyError, match=words):
+        policy.parse(policy.starter(5).split("cold_start:")[0].encode() + extra)
+
+
+def test_github_history_decides_first_prs(fake_github, tmp_path):
+    from linus.config import load_settings
+    from linus.source import GitHubSource, PullRequest
+
+    fake_github.add_repo("acme/widgets")
+    fake_github.add_issue("acme/widgets", "typo", "newdev", pr=True, state="closed",
+                          merged_at="2026-10-01T00:00:00Z", created_at="2026-09-30T00:00:00Z")
+    fake_github.add_issue("acme/widgets", "nope", "drive-by", pr=True, state="closed", merged_at=None,
+                          created_at="2026-09-30T00:00:00Z")
+    source = GitHubSource("acme/widgets", load_settings(tmp_path / "none.env"), "2026-11",
+                          client=fake_github.client())
+
+    def pr(author, created="2026-11-05T00:00:00Z"):
+        return PullRequest(99, "fix", "Fixes #1", author, created, "b", "h", (1,))
+
+    assert source.merged_before(pr("newdev")) is True
+    assert source.merged_before(pr("newdev", created="2026-09-01T00:00:00Z")) is False
+    assert source.merged_before(pr("drive-by")) is False
+    # Re-running a past month later gives the same answer: merges after the month don't count.
+    september = GitHubSource("acme/widgets", load_settings(tmp_path / "none.env"), "2026-09",
+                             client=fake_github.client())
+    assert september.merged_before(pr("newdev", created="2026-09-30T12:00:00Z")) is False
+
+
+def test_unreadable_history_is_unknown_and_read_once(fake_github, tmp_path):
+    import re
+    from linus.config import load_settings
+    from linus.source import GitHubSource, PullRequest
+
+    fake_github.add_repo("acme/widgets")
+    fake_github.fail = re.compile(r"/pulls$")
+    source = GitHubSource("acme/widgets", load_settings(tmp_path / "none.env"), "2026-11", client=fake_github.client())
+    pr = PullRequest(9, "fix", "", "newdev", "2026-11-05T00:00:00Z", "b", "h", (1,))
+    assert source.merged_before(pr) is None
+    calls = len(fake_github.requests)
+    assert source.merged_before(pr) is None and len(fake_github.requests) == calls

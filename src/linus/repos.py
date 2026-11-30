@@ -127,7 +127,7 @@ def dependencies(files: dict[str, str]) -> tuple[list[str], list[str]]:
     if "pyproject.toml" in files:
         try:
             data = tomllib.loads(files["pyproject.toml"])
-        except tomllib.TOMLDecodeError as exc:
+        except (tomllib.TOMLDecodeError, RecursionError) as exc:
             notes.append(f"pyproject.toml is not valid TOML ({exc}); its dependencies were skipped")
             data = {}
         project = data.get("project") or {}
