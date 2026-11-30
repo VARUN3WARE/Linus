@@ -5,6 +5,9 @@ description = "Month-end close for open-source bounties: pays only for proven wo
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
+authors = [
+    { name = "Varun Rao", email = "varunrao924@gmail.com" },
+]
 dependencies = [
     "openai>=1.40",
     "neatlogs",
@@ -16,6 +19,13 @@ dependencies = [
     "rich>=13.7",
     "typesafe-sdk>=0.7.4",
 ]
+
+[project.urls]
+Homepage = "https://github.com/VARUN3WARE/Linus"
+Repository = "https://github.com/VARUN3WARE/Linus"
+Issues = "https://github.com/VARUN3WARE/Linus/issues"
+Documentation = "https://github.com/VARUN3WARE/Linus"
+Demo = "https://github.com/VARUN3WARE/textkit-bounty"
 
 [project.scripts]
 linus = "linus.cli:app"
