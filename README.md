@@ -37,6 +37,23 @@ flowchart LR
     G --> M[Maintainer approves]
 ```
 
+## Who is this for?
+
+Three day-one paths, depending on your role:
+
+- **Bounty-pool maintainer** — get the repo ready, open the pool, close the month, approve payouts:
+  `ready` → `init` → `close` → `approve`
+  (see [Starting a project](#starting-a-project) and [Run it on your own repos](#run-it-on-your-own-repos)).
+- **Bounty hunter** — this is about repos that *use* Linus, not about contributing to Linus itself.
+  Read the pool's `.github/bounty.yml` (or ask the maintainer): what pays, what doesn't, and the
+  `cold_start` rules (good-first issues stay unpaid; a first PR is unpaid until one of yours has
+  been merged). Linus's verdict and evidence land on each PR after a close.
+- **Human approver** — nothing is paid until you say so. Check the proposed ledger
+  (`linus ledger`), approve a run (`linus approve <run>`), and re-run any receipt without an LLM
+  (`linus receipt <file>`).
+
+Contributing to this repo: see [`CONTRIBUTING.md`](CONTRIBUTING.md). Security reports: [`SECURITY.md`](SECURITY.md).
+
 ## Why
 
 Paying for contributions attracts slop. In January 2026 curl shut down its
@@ -405,10 +422,10 @@ pricing has to scale with volume.
 ## Quickstart
 
 Needs Python 3.10+, [uv](https://docs.astral.sh/uv/), Docker, and API keys for
-JEV and OpenAI (neatlogs is optional for running, required for traces).
+JEV and OpenAI. neatlogs is optional for running (only needed if you want traces).
 
 ```bash
-cp .env.example .env   # add JEV_API_KEY, OPENAI_API_KEY, NEATLOGS_API_KEY
+cp .env.example .env   # add JEV_API_KEY, OPENAI_API_KEY (NEATLOGS_API_KEY optional)
 make judge             # build sandbox, run tests, run the close, score it
 ```
 
@@ -477,13 +494,17 @@ and proposed payout, the receipt hash, run id and neatlogs trace id. GitHub
 writes happen after the close, never inside it, so an outage can't change a
 close.
 
-## Evidence for the hackathon tools
+## Evidence (hackathon tooling, optional)
 
-- **neatlogs.** Every close is one trace: a `month_end_close` workflow span, an
-  agent span per PR, JEV calls as LLM spans with tokens and cost, OpenAI calls
-  auto-captured, every sandbox run as a tool span, plus anti-gaming and
-  invariant guardrail spans. The before/after pairs above are traces in
-  neatlogs; the live GitHub v6 close is trace `dcf6aab1eeeb52ffa00bbc41e8684924`.
+You do not need these to run Linus on your own repos. They document how this
+project was built and evaluated during [neatHack](https://neatlogs.com/hackathon).
+
+- **neatlogs** *(optional)* — when configured, every close is one trace: a
+  `month_end_close` workflow span, an agent span per PR, JEV calls as LLM spans
+  with tokens and cost, OpenAI calls auto-captured, every sandbox run as a tool
+  span, plus anti-gaming and invariant guardrail spans. The before/after pairs
+  above are traces in neatlogs; the live GitHub v6 close is trace
+  `dcf6aab1eeeb52ffa00bbc41e8684924`.
 - **Entire.** Enabled for the coding agent in this repo, with PII redaction on.
   Code commits from October 12 carry `Entire-Checkpoint` trailers. The ones made
   by coding-agent sessions started inside the repo (the forgery attacks, the v5
