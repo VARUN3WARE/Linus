@@ -513,7 +513,7 @@ project was built and evaluated during [neatHack](https://neatlogs.com/hackathon
   the repo, carry checkpoints without a transcript of their own. The checkpoints
   are pushed with the repo: `git fetch origin 'refs/entire/*:refs/entire/*'`,
   then `entire checkpoint list` and `entire checkpoint explain <id>`.
-- **cfo.ai.** [`BUSINESS_PLAN.md`](BUSINESS_PLAN.md): a 24-month model built in
+- **cfo.ai.** [`BUSINESS_PLAN.md`](docs/archive/BUSINESS_PLAN.md): a 24-month model built in
   cfo.ai by its AI CFO from Linus's measured unit economics
   (`evals/economics.json`), with three scenarios, a pricing comparison, a cash
   simulator and risks. It recommends $49 per repo including 100 PRs, then
