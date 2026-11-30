@@ -1,0 +1,86 @@
+name: Hunter / contributor — bounty experience
+description: Paid vs unpaid rules, cold start, verdicts on your PRs, or how Linus behaved on a contribution.
+title: "[hunter] "
+labels: ["hunter", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For bounty hunters and contributors. Linus pays only for proven work; some PRs are **intentionally unpaid** (cold start, good-first-issue under `cold_start:`, bots, excluded authors).
+        Use this for questions about eligibility, a verdict you disagree with, or Linus behavior on a PR — not for maintainer setup (`ready`/`init`) or ledger approval.
+
+  - type: dropdown
+    id: topic
+    attributes:
+      label: What is this about?
+      options:
+        - Cold start / first merged PR unpaid
+        - good first issue stays unpaid (cold_start policy)
+        - Paid vs unpaid / eligibility rules
+        - Verdict I disagree with (pay / reject / flag)
+        - Anti-gaming / duplicate / copy detection
+        - Docs-only scoring
+        - Filing an issue about Linus behavior on my PR
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: bounty_repo
+    attributes:
+      label: Bounty pool repo
+      description: The project that runs the bounty (OWNER/REPO), not necessarily this Linus repo.
+      placeholder: acme/widgets
+    validations:
+      required: true
+
+  - type: input
+    id: pr_or_issue
+    attributes:
+      label: PR and/or bounty issue URL
+      placeholder: https://github.com/acme/widgets/pull/42
+    validations:
+      required: true
+
+  - type: dropdown
+    id: verdict
+    attributes:
+      label: Verdict Linus (or the maintainer) showed
+      options:
+        - pay
+        - reject
+        - flag (human)
+        - unpaid / ineligible
+        - no verdict yet
+        - N/A
+    validations:
+      required: true
+
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened?
+      description: Quote the PR comment / reason if you can. Say what you expected under the pool's `.github/bounty.yml`.
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence you have
+      description: Receipt hash, run id, neatlogs link, sandbox lines from the comment — whatever is public. Do not paste secrets.
+      placeholder: receipt … · run … · comment excerpt …
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: understood
+    attributes:
+      label: Policy check
+      options:
+        - label: I read the pool's `.github/bounty.yml` (budget, labels, caps, cold_start) or the demo rules in this repo's bounty.yml
+          required: true
+        - label: I understand Linus never moves money; a human must `approve` and pay out of band
+          required: true
+        - label: If this is only "when do I get paid?", I checked with the pool maintainer first
+          required: false
